@@ -45,6 +45,10 @@ build-my-own/
   "this bit me" moments are the point.
 - **Prefer the standard library.** Add a dependency only when building that part yourself
   isn't the point of the exercise — and record the reason in the language README.
+- **Pinned toolchains** (bump all features together, in one commit):
+  - .NET **10** (LTS) — root `global.json` (`rollForward: latestFeature`); projects target `net10.0`.
+  - Go **1.27** — every `go.mod` declares `go 1.27`.
+  - Python **3.14** — root `.python-version`; every `pyproject.toml` has `requires-python = ">=3.14"`.
 - **Default database is PostgreSQL.** Any feature that needs a database but isn't *about* a
   specific one uses Postgres (in the feature's docker-compose), for consistency across features.
   Use something else only when that database is the point (e.g. a MySQL binlog CDC feature,
