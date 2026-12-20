@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>elasticsearch-cdc · test UI</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>elasticsearch-cdc</h1>
+      <p class="subtitle">Write to Postgres on the left, watch it reach Elasticsearch on the right.</p>
+    </div>
+    <div id="backend-status" class="status status-unknown" role="status">Checking backend…</div>
+  </header>
+
+  <main>
+    <!-- LEFT: Postgres -->
+    <section class="panel" aria-labelledby="pg-title">
+      <div class="panel-head">
+        <h2 id="pg-title">Postgres <span class="muted">products table</span></h2>
+        <button type="button" id="reload-products" class="ghost">Reload</button>
+      </div>
+
+      <form id="product-form" autocomplete="off">
+        <input type="hidden" name="id">
+        <div class="grid">
+          <label class="span-2">Name
+            <input name="name" required maxlength="200" placeholder="Laptop Pro 14">
+          </label>
+          <label>Category
+            <input name="category" required maxlength="100" placeholder="computers">
+          </label>
+          <label>Price
+            <input name="price" type="number" min="0" step="0.01" required placeholder="1899.00">
+          </label>
+          <label class="span-2">Description
+            <textarea name="description" rows="2" maxlength="2000" placeholder="Thin aluminium laptop…"></textarea>
+          </label>
+          <label class="span-2">Tags <span class="muted">comma separated</span>
+            <input name="tags" placeholder="laptop, apple-silicon">
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" id="save-button">Create product</button>
+          <button type="button" id="cancel-edit" class="ghost" hidden>Cancel edit</button>
+          <span id="form-message" class="message" role="alert"></span>
+        </div>
+      </form>
+
+      <div id="sync-status" class="sync" hidden></div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>ID</th><th>Name</th><th>Category</th><th class="num">Price</th><th>Updated</th><th></th></tr>
+          </thead>
+          <tbody id="product-rows">
+            <tr><td colspan="6" class="muted">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- RIGHT: Elasticsearch -->
+    <section class="panel" aria-labelledby="es-title">
+      <div class="panel-head">
+        <h2 id="es-title">Elasticsearch <span class="muted">search as you type</span></h2>
+        <label class="inline"><input type="checkbox" id="live-search"> Live (re-run every second)</label>
+      </div>
+
+      <input id="search-box" type="search" placeholder="Try: lap · top · phone · cafe · laptp" aria-label="Search products">
+      <p class="legend">
+        <span class="badge badge-prefix">prefix</span> edge n-gram: word starts with it ·
+        <span class="badge badge-infix">infix</span> n-gram: inside a word ·
+        <span class="badge badge-word">word</span> whole word / fuzzy
+      </p>
+      <p id="search-meta" class="muted"></p>
+      <ol id="search-results" class="results"></ol>
+    </section>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
