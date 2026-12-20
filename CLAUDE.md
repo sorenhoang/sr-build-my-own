@@ -30,6 +30,9 @@ build-my-own/
 
 ## Rules
 
+- **English only** for everything in the repo: code, identifiers, comments, READMEs, docs,
+  commit messages, test names, log/error messages, seed data. (Chat replies still follow the
+  language the user writes in; anything written into the project is English.)
 - Category and feature folders are **kebab-case**.
 - **Every feature has a README.md** with: goal (what + why build it), architecture, components,
   shared spec, milestones (simple → advanced), and a Learnings section. Every language folder
