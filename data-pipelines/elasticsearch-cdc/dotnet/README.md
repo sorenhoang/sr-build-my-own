@@ -83,7 +83,12 @@ Config (env vars, per shared spec): `PG_DSN`, `ES_URL`, `CDC_SLOT` (default `cdc
 ```sh
 dotnet test EsCdc.slnx                                   # everything
 dotnet test tests/EsCdc.Architecture.Tests               # dependency rule only
+dotnet test EsCdc.slnx --filter "Category!=Integration"  # skip tests that need docker-compose
 ```
+
+Integration tests (`[Trait("Category", "Integration")]`) need `docker compose up -d` in the feature
+folder. If port 5432 is taken locally, run Postgres elsewhere and point the tests at it:
+`PG_DSN="Host=localhost;Port=55432;Username=cdc;Password=cdc;Database=shop" dotnet test EsCdc.slnx`.
 
 ## Dependencies
 
@@ -92,7 +97,7 @@ dotnet test tests/EsCdc.Architecture.Tests               # dependency rule only
 | ASP.NET Core (shared framework) | Presentation | Hosting, DI, config and HTTP are not the point of this exercise. |
 | Microsoft.Extensions.DependencyInjection.Abstractions 10.0.x | Application | `AddApplication()` describes registrations; the host owns the container. Pinned to 10.x to match the ASP.NET Core 10 shared framework (`dotnet add` defaults to 11.x). |
 | xUnit (+ Microsoft.Extensions.DependencyInjection in tests) | tests | Template default; the container verifies `AddApplication()` wiring. |
-| Npgsql *(planned, M1)* | Infrastructure | Plain SQL for snapshot/slot management. Whether replication (M3) uses Npgsql's `LogicalReplicationConnection` or a hand-written pgwire client is still open — writing it by hand is the more educational path. |
+| Npgsql 10.0.x | Infrastructure | Plain SQL for the product repository, snapshot and slot management. Pinned to 10.x: Npgsql 11 pulls `Microsoft.Extensions.*` 11.x into a .NET 10 app. Whether replication (M3) uses Npgsql's `LogicalReplicationConnection` or a hand-written pgwire client is still open — writing it by hand is the more educational path. |
 
 No MediatR / AutoMapper: use cases are plain classes called directly, mapping is explicit code.
 
