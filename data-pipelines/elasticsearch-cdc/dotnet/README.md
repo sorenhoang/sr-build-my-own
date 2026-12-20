@@ -31,7 +31,7 @@ drops unused references, so checking assemblies would miss a bad reference until
 | Project | Owns | May reference |
 |---|---|---|
 | `EsCdc.Domain` | `Lsn` value object, `ChangeEvent` (Insert/Update/Delete/Truncate), `Transaction`, `TableSchema`, document-id rule | nothing (no NuGet packages either) |
-| `EsCdc.Application` | Ports: `IChangeStream`, `ISnapshotReader`, `ISearchIndex`, `ICheckpointStore`. Use cases: `RunSnapshot`, `StreamChanges` (apply a transaction → ES → confirm LSN) | Domain |
+| `EsCdc.Application` | CDC ports: `IChangeStream`, `ISnapshotReader`, `ISearchIndex`; use cases `RunSnapshot`, `StreamChanges` (apply a transaction → ES → confirm LSN). Product: `IProductService`/`ProductService` + ports `IProductRepository`, `IProductSearch`. `AddApplication()` | Domain |
 | `EsCdc.Infrastructure` | Adapters: Npgsql snapshot reader, replication connection + pgoutput decoder, `HttpClient` bulk writer, `AddInfrastructure()` DI extension | Application |
 | `EsCdc.Presentation` | `Program.cs`, `Endpoints/` (per `../api-spec.md` once it exists), `Workers/` (`BackgroundService` running `StreamChanges`) | Application, Infrastructure |
 
@@ -40,6 +40,15 @@ Yes → Infrastructure/Presentation. *Is it a decision about CDC semantics (orde
 when to confirm an LSN)?* → Application. *Is it a fact about the data itself?* → Domain.
 
 Names above are the plan; they appear as milestones land (no empty folders "for later").
+
+**Two styles, on purpose:**
+- **CDC = hexagonal (ports & adapters).** Interfaces only where Application needs the outside world
+  (ports); Infrastructure implements them (adapters); use cases (`StreamChanges`, `RunSnapshot`) are
+  concrete classes.
+- **Products = classic registration.** `IProductService` + `ProductService`, registered with
+  `AddScoped<IProductService, ProductService>()` in `AddApplication()`.
+
+Each layer registers its own services; Presentation calls `AddApplication()` and `AddInfrastructure()`.
 
 ## Layout
 
@@ -81,7 +90,8 @@ dotnet test tests/EsCdc.Architecture.Tests               # dependency rule only
 | Package | Layer | Why not build it |
 |---|---|---|
 | ASP.NET Core (shared framework) | Presentation | Hosting, DI, config and HTTP are not the point of this exercise. |
-| xUnit | tests | Template default. |
+| Microsoft.Extensions.DependencyInjection.Abstractions 10.0.x | Application | `AddApplication()` describes registrations; the host owns the container. Pinned to 10.x to match the ASP.NET Core 10 shared framework (`dotnet add` defaults to 11.x). |
+| xUnit (+ Microsoft.Extensions.DependencyInjection in tests) | tests | Template default; the container verifies `AddApplication()` wiring. |
 | Npgsql *(planned, M1)* | Infrastructure | Plain SQL for snapshot/slot management. Whether replication (M3) uses Npgsql's `LogicalReplicationConnection` or a hand-written pgwire client is still open — writing it by hand is the more educational path. |
 
 No MediatR / AutoMapper: use cases are plain classes called directly, mapping is explicit code.
