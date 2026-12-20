@@ -1,12 +1,92 @@
 # elasticsearch-cdc — .NET
 
-Not started. Implements the shared spec in [../README.md](../README.md).
+Implements the shared spec in [../README.md](../README.md) with **.NET 10** and **Clean Architecture**.
 
-- Build: `.sln` + `.csproj` (src + tests, xUnit)
-- Dependency candidates: Npgsql has replication support (`LogicalReplicationConnection`) — but M3 is about the protocol, so decide whether to use it or speak pgwire over a raw `Socket`. `HttpClient` + `System.Text.Json` for Elasticsearch.
+Clean Architecture is a deliberate learning goal here: a CDC pipeline has little business logic, so
+the layering is heavier than the problem needs. The exercise is to feel where the boundaries help
+(testing the pipeline with fake ports, swapping the sink) and where they only add ceremony — write
+both down under Learnings.
+
+## Layers
+
+```
+            ┌──────────────────────────────────────────┐
+            │ Presentation  (ASP.NET host, :8080)      │  composition root: DI wiring,
+            │  ┌────────────────────────────────────┐  │  API endpoints, CDC BackgroundService
+            │  │ Infrastructure                     │  │  Postgres (snapshot, replication,
+            │  │  ┌──────────────────────────────┐  │  │  pgoutput decoding), Elasticsearch
+            │  │  │ Application                  │  │  │  use cases + ports (interfaces)
+            │  │  │  ┌────────────────────────┐  │  │  │
+            │  │  │  │ Domain                 │  │  │  │  Lsn, ChangeEvent, Transaction,
+            │  │  │  └────────────────────────┘  │  │  │  TableSchema — pure C#, no packages
+            │  │  └──────────────────────────────┘  │  │
+            │  └────────────────────────────────────┘  │
+            └──────────────────────────────────────────┘
+```
+
+**Dependency rule:** references point inward only — `Domain ← Application ← Infrastructure ← Presentation`.
+Enforced by `tests/EsCdc.Architecture.Tests`, which reads the `.csproj` files (the compiler silently
+drops unused references, so checking assemblies would miss a bad reference until code used it).
+
+| Project | Owns | May reference |
+|---|---|---|
+| `EsCdc.Domain` | `Lsn` value object, `ChangeEvent` (Insert/Update/Delete/Truncate), `Transaction`, `TableSchema`, document-id rule | nothing (no NuGet packages either) |
+| `EsCdc.Application` | Ports: `IChangeStream`, `ISnapshotReader`, `ISearchIndex`, `ICheckpointStore`. Use cases: `RunSnapshot`, `StreamChanges` (apply a transaction → ES → confirm LSN) | Domain |
+| `EsCdc.Infrastructure` | Adapters: Npgsql snapshot reader, replication connection + pgoutput decoder, `HttpClient` bulk writer, `AddInfrastructure()` DI extension | Application |
+| `EsCdc.Presentation` | `Program.cs`, `Endpoints/` (per `../api-spec.md` once it exists), `Workers/` (`BackgroundService` running `StreamChanges`) | Application, Infrastructure |
+
+Rule of thumb when unsure where code goes: *does it know about Postgres, HTTP or ASP.NET?*
+Yes → Infrastructure/Presentation. *Is it a decision about CDC semantics (ordering, idempotency,
+when to confirm an LSN)?* → Application. *Is it a fact about the data itself?* → Domain.
+
+Names above are the plan; they appear as milestones land (no empty folders "for later").
+
+## Layout
+
+```
+dotnet/
+├── EsCdc.slnx
+├── src/
+│   ├── EsCdc.Domain/
+│   ├── EsCdc.Application/
+│   ├── EsCdc.Infrastructure/
+│   └── EsCdc.Presentation/        # web SDK; launchSettings → http://localhost:8080
+└── tests/
+    ├── EsCdc.Domain.Tests/        # pure unit tests
+    ├── EsCdc.Application.Tests/   # use cases against in-memory fake ports
+    ├── EsCdc.Infrastructure.Tests/# pgoutput byte[] → message; integration vs docker-compose
+    └── EsCdc.Architecture.Tests/  # dependency rule
+```
 
 ## Run
-_TBD_
+
+```sh
+cd ..                     # feature folder
+docker compose up -d      # Postgres :5432, Elasticsearch :9200
+cd dotnet
+dotnet run --project src/EsCdc.Presentation    # http://localhost:8080/health
+```
+
+Config (env vars, per shared spec): `PG_DSN`, `ES_URL`, `CDC_SLOT` (default `cdc_dotnet`), `CDC_PUBLICATION`.
 
 ## Test
-_TBD_
+
+```sh
+dotnet test EsCdc.slnx                                   # everything
+dotnet test tests/EsCdc.Architecture.Tests               # dependency rule only
+```
+
+## Dependencies
+
+| Package | Layer | Why not build it |
+|---|---|---|
+| ASP.NET Core (shared framework) | Presentation | Hosting, DI, config and HTTP are not the point of this exercise. |
+| xUnit | tests | Template default. |
+| Npgsql *(planned, M1)* | Infrastructure | Plain SQL for snapshot/slot management. Whether replication (M3) uses Npgsql's `LogicalReplicationConnection` or a hand-written pgwire client is still open — writing it by hand is the more educational path. |
+
+No MediatR / AutoMapper: use cases are plain classes called directly, mapping is explicit code.
+
+## Learnings (.NET)
+
+_Filled in per milestone: Clean Architecture costs vs benefits on a pipeline, `Channel<T>` and
+`IAsyncEnumerable` for streaming, `BinaryPrimitives` for pgoutput, cancellation and shutdown._
