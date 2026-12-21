@@ -81,7 +81,8 @@ Config (env vars, per shared spec): `PG_DSN`, `ES_URL`, `CDC_SLOT` (default `cdc
 
 The initial load runs once per slot; later starts resume the slot. To load again from scratch,
 delete the index (`curl -X DELETE localhost:9200/dotnet-products`) and restart: the missing
-completion marker makes the worker recreate the slot and snapshot again.
+completion marker makes the worker recreate the slot and snapshot again. That is also how an
+existing index picks up a mapping change (M7 switched `dynamic` from `strict` to `false`).
 
 ## Test
 
@@ -138,7 +139,11 @@ so `SendStatusUpdate` right after is what makes a confirm stick (a mutation test
 string. `CreatePgOutputReplicationSlot(…, LogicalSlotSnapshotInitMode.Export)` returns the snapshot
 name and consistent point (M6); `DropReplicationSlot(…, wait: true)` waits for a closing session to
 let go of the slot instead of failing. Npgsql's `BeginTransactionAsync` sends `BEGIN` lazily with
-the next command, so `SET TRANSACTION SNAPSHOT` is still the transaction's first statement.
+the next command, so `SET TRANSACTION SNAPSHOT` is still the transaction's first statement. Breaking
+out of the replication enumeration makes Npgsql send a cancel request ("canceling statement due to
+user request" in the Postgres log), which can overtake the last `SendStatusUpdate` still in the
+socket: a test reading `confirmed_flush_lsn` after the session closed was flaky until it waited for
+the confirm while the session was still open (M7; a clean hand-off on shutdown belongs to M8).
 
 **Hosting.** An exception escaping `BackgroundService.ExecuteAsync` stops the whole host (.NET 6+
 default), so the worker retries; `Task.Delay(…, stoppingToken)` makes shutdown end the wait.

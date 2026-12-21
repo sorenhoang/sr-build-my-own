@@ -18,8 +18,7 @@ public sealed class ElasticsearchSearchIndexTests : IAsyncLifetime
     private string IndexName => _prefix + Table;
     private ElasticsearchSearchIndex Sink => new(_http, _prefix);
 
-    // The sink never creates indices: with the strict mapping in place, an unknown column fails
-    // instead of silently growing the mapping.
+    // The sink never creates indices: _bulk would auto-create one with a guessed mapping.
     public Task InitializeAsync() => new ElasticsearchIndex(_http, IndexName).EnsureCreatedAsync(Ct);
 
     public async Task DisposeAsync()
@@ -104,12 +103,57 @@ public sealed class ElasticsearchSearchIndexTests : IAsyncLifetime
         Assert.NotNull(await GetSource(after));
     }
 
+    // --- M7 ---
+
+    [Fact]
+    public async Task Partial_update_merges_into_the_stored_document()
+    {
+        var id = Guid.CreateVersion7();
+        var row = Row(id, "Lamp");
+        row["description"] = "a long description, TOASTed in Postgres";
+        await Sink.ApplyAsync([new RowInserted(Table, id.ToString(), row)], Ct);
+
+        var partial = Row(id, "Lamp", 3m);
+        partial.Remove("description"); // unchanged TOAST: not sent
+        await Sink.ApplyAsync([new RowUpdated(Table, id.ToString(), partial, Partial: true)], Ct);
+
+        var source = await GetSource(id);
+        Assert.Equal(3m, source?.GetProperty("price").GetDecimal());
+        Assert.Equal("a long description, TOASTed in Postgres", source?.GetProperty("description").GetString());
+    }
+
+    [Fact]
+    public async Task Partial_update_of_a_missing_document_creates_it_instead_of_failing()
+    {
+        var id = Guid.CreateVersion7();
+        var partial = Row(id, "Lamp");
+        partial.Remove("description");
+
+        await Sink.ApplyAsync([new RowUpdated(Table, id.ToString(), partial, Partial: true)], Ct);
+
+        Assert.Equal("Lamp", (await GetSource(id))?.GetProperty("name").GetString());
+    }
+
+    // ALTER TABLE ... ADD COLUMN reaches the sink as an unknown field. Kept in _source, not indexed
+    // (mapping "dynamic": false), instead of rejecting every write until someone updates the mapping.
+    [Fact]
+    public async Task A_column_added_to_the_table_is_stored_without_stopping_the_pipeline()
+    {
+        var id = Guid.CreateVersion7();
+        var row = Row(id, "Lamp");
+        row["stock"] = 5;
+
+        await Sink.ApplyAsync([new RowInserted(Table, id.ToString(), row)], Ct);
+
+        Assert.Equal(5, (await GetSource(id))?.GetProperty("stock").GetInt32());
+    }
+
     [Fact]
     public async Task A_rejected_change_throws_with_its_key()
     {
         var id = Guid.CreateVersion7();
         var row = Row(id, "Laptop");
-        row["not_a_column"] = 1; // strict mapping rejects unknown fields
+        row["price"] = "not a number"; // a mapped field still rejects a wrong type
 
         var error = await Assert.ThrowsAsync<HttpRequestException>(
             () => Sink.ApplyAsync([new RowInserted(Table, id.ToString(), row)], Ct));

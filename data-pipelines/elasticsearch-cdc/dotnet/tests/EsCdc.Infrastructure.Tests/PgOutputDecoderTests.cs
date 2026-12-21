@@ -125,17 +125,6 @@ public class PgOutputDecoderTests
     }
 
     [Fact]
-    public void Update_uses_the_new_tuple_and_skips_an_old_key()
-    {
-        var update = Tuple(Tuple(new Msg().Byte('U').Int32(ProductsOid).Byte('K'), "00000000-0000-0000-0000-000000000001",
-            null, null, null, null, null).Byte('N'), LampRow).Build();
-
-        var change = Feed(new PgOutputDecoder(), Begin(1), ProductsRelation(), update, Commit(0x3000))!.Changes.Single();
-
-        Assert.Equal(Id, Assert.IsType<RowUpdated>(change).Key);
-    }
-
-    [Fact]
     public void Delete_carries_the_key_from_the_old_key_tuple()
     {
         var delete = Tuple(new Msg().Byte('D').Int32(ProductsOid).Byte('K'), Id, null, null, null, null, null).Build();
@@ -155,16 +144,132 @@ public class PgOutputDecoderTests
         Assert.Equal(new TableTruncated("products"), change);
     }
 
+    // --- M7: what pgoutput doesn't send ---
+
+    // REPLICA IDENTITY DEFAULT: an UPDATE that leaves a large (TOASTed, stored out of line) value
+    // alone doesn't carry it. The row is sent without it, marked partial, so the sink merges it
+    // into the stored document instead of replacing the document and blanking that field.
     [Fact]
-    public void Unchanged_toast_value_is_rejected_loudly()
+    public void Unchanged_toast_value_is_left_out_and_the_update_marked_partial()
     {
         var update = Tuple(new Msg().Byte('U').Int32(ProductsOid).Byte('N'),
             Id, "Lamp", Unchanged, "1", "{}", "2026-12-21 16:57:14+00").Build();
-        var decoder = new PgOutputDecoder();
-        Feed(decoder, Begin(1), ProductsRelation());
 
-        var error = Assert.Throws<NotSupportedException>(() => decoder.Decode(update));
-        Assert.Contains("description", error.Message);
+        var change = Feed(new PgOutputDecoder(), Begin(1), ProductsRelation(), update, Commit(0x3000))!.Changes.Single();
+
+        var updated = Assert.IsType<RowUpdated>(change);
+        Assert.True(updated.Partial);
+        Assert.False(updated.Row.ContainsKey("description"));
+        Assert.Equal(1m, updated.Row["price"]);
+    }
+
+    [Fact]
+    public void A_complete_update_is_not_partial()
+    {
+        var update = Tuple(new Msg().Byte('U').Int32(ProductsOid).Byte('N'), LampRow).Build();
+
+        var change = Feed(new PgOutputDecoder(), Begin(1), ProductsRelation(), update, Commit(0x3000))!.Changes.Single();
+
+        Assert.False(Assert.IsType<RowUpdated>(change).Partial);
+    }
+
+    // An UPDATE of the primary key arrives as old key + new row. In Elasticsearch that is a move:
+    // the document under the old _id must go, or it lingers as a ghost of a row that's gone.
+    [Fact]
+    public void Key_change_deletes_the_old_document_before_writing_the_new_one()
+    {
+        const string oldId = "00000000-0000-0000-0000-000000000001";
+        var update = Tuple(Tuple(new Msg().Byte('U').Int32(ProductsOid).Byte('K'), oldId,
+            null, null, null, null, null).Byte('N'), LampRow).Build();
+
+        var changes = Feed(new PgOutputDecoder(), Begin(1), ProductsRelation(), update, Commit(0x3000))!.Changes;
+
+        Assert.Equal(new RowDeleted("products", oldId), changes[0]);
+        Assert.Equal(Id, Assert.IsType<RowUpdated>(changes[1]).Key);
+    }
+
+    // items(id integer, big text, n integer) with REPLICA IDENTITY FULL: the Relation flags every
+    // column as part of the identity, so the flags no longer say which column is the primary key.
+    private const uint ItemsOid = 16400, Int4 = 23;
+
+    private static byte[] ItemsRelationFull() =>
+        new Msg().Byte('R').Int32(ItemsOid).CString("public").CString("items").Int8('f').Int16(3)
+            .Int8(1).CString("id").Int32(Int4).Int32(unchecked((uint)-1))
+            .Int8(1).CString("big").Int32(Text).Int32(unchecked((uint)-1))
+            .Int8(1).CString("n").Int32(Int4).Int32(unchecked((uint)-1))
+            .Build();
+
+    private static readonly Dictionary<uint, string> ItemsKey = new() { [ItemsOid] = "id" };
+
+    // FULL writes the whole old row to the WAL, TOASTed values included, so the unchanged value
+    // can be copied from it: a complete row again, at the price of a bigger WAL.
+    [Fact]
+    public void Full_identity_fills_unchanged_toast_from_the_old_row()
+    {
+        var update = Tuple(Tuple(new Msg().Byte('U').Int32(ItemsOid).Byte('O'), "7", "big value", "1")
+            .Byte('N'), "7", Unchanged, "2").Build();
+
+        var change = Feed(new PgOutputDecoder(ItemsKey), Begin(1), ItemsRelationFull(), update, Commit(0x3000))!.Changes.Single();
+
+        var updated = Assert.IsType<RowUpdated>(change);
+        Assert.False(updated.Partial);
+        Assert.Equal("7", updated.Key);
+        Assert.Equal("big value", updated.Row["big"]);
+        Assert.Equal(2L, updated.Row["n"]);
+    }
+
+    [Fact]
+    public void Full_identity_delete_takes_the_key_from_the_primary_key_column()
+    {
+        var delete = Tuple(new Msg().Byte('D').Int32(ItemsOid).Byte('O'), "7", "big value", "2").Build();
+
+        var change = Feed(new PgOutputDecoder(ItemsKey), Begin(1), ItemsRelationFull(), delete, Commit(0x3000))!.Changes.Single();
+
+        Assert.Equal(new RowDeleted("items", "7"), change);
+    }
+
+    [Fact]
+    public void Full_identity_without_a_known_primary_key_is_an_error()
+    {
+        var insert = Tuple(new Msg().Byte('I').Int32(ItemsOid).Byte('N'), "7", "big", "1").Build();
+        var decoder = new PgOutputDecoder();
+        Feed(decoder, Begin(1), ItemsRelationFull());
+
+        var error = Assert.Throws<InvalidOperationException>(() => decoder.Decode(insert));
+        Assert.Contains("items", error.Message);
+    }
+
+    // DDL isn't in the stream. After ALTER TABLE the server sends the Relation again before the
+    // next change, and that's the only sign: the new column simply shows up in rows.
+    [Fact]
+    public void Relation_sent_again_after_alter_table_brings_the_new_column()
+    {
+        var decoder = new PgOutputDecoder();
+        Feed(decoder, Begin(1), ProductsRelation(), Insert(LampRow), Commit(0x3000));
+        var altered = new Msg().Byte('R').Int32(ProductsOid).CString("public").CString("products").Int8('d').Int16(2)
+            .Int8(1).CString("id").Int32(Uuid).Int32(unchecked((uint)-1))
+            .Int8(0).CString("stock").Int32(Int4).Int32(unchecked((uint)-1))
+            .Build();
+
+        var row = Assert.IsType<RowInserted>(
+            Feed(decoder, Begin(2), altered, Insert(Id, "5"), Commit(0x4000))!.Changes.Single()).Row;
+
+        Assert.Equal(5L, row["stock"]);
+    }
+
+    [Fact]
+    public void Integer_arrays_are_typed()
+    {
+        var relation = new Msg().Byte('R').Int32(ItemsOid).CString("public").CString("items").Int8('d').Int16(2)
+            .Int8(1).CString("id").Int32(Int4).Int32(unchecked((uint)-1))
+            .Int8(0).CString("ns").Int32(1007).Int32(unchecked((uint)-1)) // integer[]
+            .Build();
+        var insert = Tuple(new Msg().Byte('I').Int32(ItemsOid).Byte('N'), "7", "{1,NULL,3}").Build();
+
+        var row = Assert.IsType<RowInserted>(
+            Feed(new PgOutputDecoder(), Begin(1), relation, insert, Commit(0x3000))!.Changes.Single()).Row;
+
+        Assert.Equal(new object?[] { 1L, null, 3L }, row["ns"]);
     }
 
     [Fact]

@@ -64,6 +64,18 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
             _ => null,
         } == id.ToString());
 
+    private async Task<Lsn> ConfirmedLsn() =>
+        Lsn.Parse((await Scalar<string>("select confirmed_flush_lsn::text from pg_replication_slots where slot_name = $1", _slot))!);
+
+    // Npgsql ends a session with a cancel request on a separate connection, which can overtake the
+    // last status update still in the replication socket: that confirm is then lost, and the
+    // transaction is delivered again next session (harmless, at-least-once). Tests that rely on
+    // the last confirm wait for the server to apply it while the session is still open.
+    private async Task WaitConfirmed(Lsn lsn)
+    {
+        for (var i = 0; i < 50 && await ConfirmedLsn() < lsn; i++) await Task.Delay(100);
+    }
+
     // Reads until `count` transactions touching `id` arrived, confirming each one like StreamChanges does.
     private async Task<List<Transaction>> ReadUntil(PgOutputChangeStream stream, Guid id, int count = 1, bool confirm = true)
     {
@@ -76,7 +88,9 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
             if (confirm) await stream.ConfirmAsync(transaction.CommitLsn, cts.Token);
             if (!Touches(transaction, id)) continue;
             found.Add(transaction);
-            if (found.Count == count) break;
+            if (found.Count < count) continue;
+            if (confirm) await WaitConfirmed(transaction.CommitLsn);
+            break;
         }
         return found;
     }
@@ -161,8 +175,7 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
 
         var transaction = (await ReadUntil(Stream(), id)).Single();
 
-        var confirmed = await Scalar<string>("select confirmed_flush_lsn::text from pg_replication_slots where slot_name = $1", _slot);
-        Assert.True(Lsn.Parse(confirmed!) >= transaction.CommitLsn);
+        Assert.True(await ConfirmedLsn() >= transaction.CommitLsn);
     }
 
     [Fact]

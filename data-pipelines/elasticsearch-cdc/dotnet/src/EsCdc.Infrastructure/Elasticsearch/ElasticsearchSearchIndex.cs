@@ -38,6 +38,7 @@ public sealed class ElasticsearchSearchIndex(
             switch (change)
             {
                 case RowInserted c: AppendIndex(bulk, index, c.Key, c.Row); break;
+                case RowUpdated { Partial: true } c: AppendMerge(bulk, index, c.Key, c.Row); break;
                 case RowUpdated c: AppendIndex(bulk, index, c.Key, c.Row); break;
                 case RowDeleted c: AppendLine(bulk, new { delete = new { _index = index, _id = c.Key } }); break;
                 case TableTruncated:
@@ -64,6 +65,17 @@ public sealed class ElasticsearchSearchIndex(
     {
         AppendLine(bulk, new { index = new { _index = index, _id = key } });
         AppendLine(bulk, row);
+    }
+
+    // M7: a partial row (unchanged TOAST columns not sent) is merged into the stored document.
+    // Replaying it is as harmless as an index: it sets the same fields to the same values.
+    // doc_as_upsert: a missing document is created from what we have rather than failing the batch
+    // forever. ponytail: that document lacks the unsent columns until the row changes again;
+    // REPLICA IDENTITY FULL on the table avoids partial rows altogether, at a WAL cost.
+    private static void AppendMerge(StringBuilder bulk, string index, string key, IReadOnlyDictionary<string, object?> row)
+    {
+        AppendLine(bulk, new { update = new { _index = index, _id = key } });
+        AppendLine(bulk, new { doc = row, doc_as_upsert = true });
     }
 
     // NDJSON: one JSON object per line, and the body must end with a newline.

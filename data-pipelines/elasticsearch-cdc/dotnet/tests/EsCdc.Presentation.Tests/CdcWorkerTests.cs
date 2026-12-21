@@ -129,7 +129,7 @@ public sealed class CdcWorkerTests : IAsyncLifetime
 
         await Sql("insert into products (id, name, category, price, tags) values ($1, 'Streamed Lamp', 'lighting', 12.50, '{desk}')", id);
         await Eventually(async () => await Document(id) is { } doc && doc.GetProperty("name").GetString() == "Streamed Lamp");
-        // Same shape as a snapshot document: the strict mapping accepted it, and types survived.
+        // Same shape as a snapshot document: the mapped fields accepted it, and types survived.
         var inserted = (await Document(id))!.Value;
         Assert.Equal(12.50m, inserted.GetProperty("price").GetDecimal());
         Assert.Equal("desk", inserted.GetProperty("tags")[0].GetString());
@@ -272,6 +272,41 @@ public sealed class CdcWorkerTests : IAsyncLifetime
             await _http.PostAsync($"{IndexName}/_refresh", null);
             return await IndexedCount() >= await TableCount();
         });
+    }
+
+    // --- M7: changes that carry less than the row ---
+
+    [Fact]
+    public async Task An_update_that_leaves_a_long_description_alone_keeps_it_in_elasticsearch()
+    {
+        await Start();
+        await UntilStreaming();
+        var id = Guid.CreateVersion7();
+        _created.Add(id);
+        await Sql("insert into products (id, name, category, price, description) values ($1, 'Toast Lamp', 'test', 1, " +
+                  "(select string_agg(md5(i::text), '') from generate_series(1, 600) i))", id);
+        await Eventually(async () => await Document(id) is not null);
+
+        // products keeps REPLICA IDENTITY DEFAULT: this update arrives without the description.
+        await Sql("update products set price = 2 where id = $1", id);
+
+        await Eventually(async () => await Document(id) is { } doc && doc.GetProperty("price").GetDecimal() == 2m);
+        Assert.Equal(600 * 32, (await Document(id))!.Value.GetProperty("description").GetString()!.Length);
+    }
+
+    [Fact]
+    public async Task Changing_the_primary_key_moves_the_document()
+    {
+        await Start();
+        await UntilStreaming();
+        var (oldId, newId) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+        _created.AddRange([oldId, newId]);
+        await Sql("insert into products (id, name, category, price) values ($1, 'Moving Lamp', 'test', 1)", oldId);
+        await Eventually(async () => await Document(oldId) is not null);
+
+        await Sql("update products set id = $2 where id = $1", oldId, newId);
+
+        await Eventually(async () => await Document(newId) is not null && await Document(oldId) is null);
     }
 
     private async Task<bool> SlotExists()

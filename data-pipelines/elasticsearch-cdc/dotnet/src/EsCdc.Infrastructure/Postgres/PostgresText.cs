@@ -9,8 +9,9 @@ namespace EsCdc.Infrastructure.Postgres;
 // Npgsql already typed); a raw "2026-12-21 16:57:14+00" string would be rejected by the date field.
 public static class PostgresText
 {
-    // ponytail: the types this schema uses plus common scalars; anything else stays a string
-    // (fine for text-like types, wrong for json/jsonb, which would need parsing into objects: M7).
+    // ponytail: the types this schema uses plus common scalars; anything else stays a string, json
+    // and jsonb included (Npgsql reads those as strings too). numeric 'NaN' or beyond decimal's 28
+    // digits throws here and in Npgsql alike; map to double or string if a table ever has them.
     public static object? Convert(string type, string text) => type switch
     {
         "uuid" => Guid.Parse(text),
@@ -28,8 +29,13 @@ public static class PostgresText
     private static readonly string[] TimestampFormats =
         ["yyyy-MM-dd HH:mm:ss.FFFFFFzz", "yyyy-MM-dd HH:mm:ss.FFFFFFzzz"];
 
-    public static DateTimeOffset ParseTimestamp(string text) =>
-        DateTimeOffset.ParseExact(text, TimestampFormats, CultureInfo.InvariantCulture, DateTimeStyles.None);
+    // 'infinity' / '-infinity' are valid timestamps; Npgsql maps them to the max/min value, so do we.
+    public static DateTimeOffset ParseTimestamp(string text) => text switch
+    {
+        "infinity" => DateTimeOffset.MaxValue,
+        "-infinity" => DateTimeOffset.MinValue,
+        _ => DateTimeOffset.ParseExact(text, TimestampFormats, CultureInfo.InvariantCulture, DateTimeStyles.None),
+    };
 
     // One-dimensional array literal: {a,"b c","d\"e",NULL}. Elements with spaces, commas, quotes
     // or backslashes are double-quoted with backslash escapes; only an unquoted NULL is SQL NULL.

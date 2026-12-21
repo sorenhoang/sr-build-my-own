@@ -55,6 +55,27 @@ public sealed class PgOutputChangeStream(
         await initialLoad(slot.SnapshotName!, new Lsn((ulong)slot.ConsistentPoint), ct);
     }
 
+    // Single-column primary keys of the published tables, by OID (pgoutput's relation id). Needed
+    // for REPLICA IDENTITY FULL tables only, where the Relation message flags every column.
+    // ponytail: read once per session; a table added to the publication mid-session with FULL
+    // identity fails on its first change and works after the retry opens a new session.
+    private async Task<Dictionary<uint, string>> PrimaryKeysAsync(CancellationToken ct)
+    {
+        await using var cmd = dataSource.CreateCommand("""
+            select i.indrelid::oid, a.attname::text
+            from pg_publication_tables p
+            join pg_index i on i.indrelid = format('%I.%I', p.schemaname, p.tablename)::regclass
+                           and i.indisprimary and i.indnkeyatts = 1
+            join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+            where p.pubname = $1
+            """);
+        cmd.Parameters.Add(new NpgsqlParameter { Value = publication });
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var keys = new Dictionary<uint, string>();
+        while (await reader.ReadAsync(ct)) keys[reader.GetFieldValue<uint>(0)] = reader.GetString(1);
+        return keys;
+    }
+
     // The data source's ConnectionString drops the password, hence the raw string. The slot name
     // as application_name makes this session easy to spot in pg_stat_replication.
     private async Task<LogicalReplicationConnection> OpenAsync(CancellationToken ct)
@@ -70,8 +91,8 @@ public sealed class PgOutputChangeStream(
     // Only one session can read a slot at a time; a second one fails with "slot is active".
     public async IAsyncEnumerable<Transaction> ReadAsync([EnumeratorCancellation] CancellationToken ct)
     {
+        var decoder = new PgOutputDecoder(await PrimaryKeysAsync(ct)); // relation cache is per session
         await using var connection = await OpenAsync(ct);
-        var decoder = new PgOutputDecoder(); // relation cache is per session
         var payload = new MemoryStream();
         _connection = connection;
         try

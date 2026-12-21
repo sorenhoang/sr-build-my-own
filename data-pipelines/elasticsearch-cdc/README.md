@@ -101,3 +101,25 @@ creating replication connection stays open and idle, so the load runs *inside* s
 "the slot exists" no longer means "the load finished" (the slot exists from the moment the load
 starts), so completion needs its own marker, written after the last batch; without it a load cut
 short is never redone (found by a test that stops the worker mid-load).
+
+**M7 — what pgoutput doesn't send.** Probed on real WAL before coding:
+- *Unchanged TOAST.* A value over ~2 KB is stored out of line; an UPDATE that doesn't touch it sends
+  the column as "unchanged" with no value. Indexing that row as-is would blank the field, so the
+  update is marked partial and merged into the stored document (`_bulk` `update` + `doc`).
+- *REPLICA IDENTITY FULL* logs the whole old row, TOASTed values included, so the missing value can
+  be copied from it and the row is complete again — paid for with a bigger WAL on every UPDATE and
+  DELETE. Surprise: under FULL the Relation message flags *every* column as identity, so the flags
+  stop telling you the primary key; it has to come from the catalog (`pg_index`).
+- *Primary key change* arrives as old key + new row. In the index that's a move: delete the old
+  `_id`, write the new one, or a ghost document stays behind.
+- *DDL is not in the stream.* `ALTER TABLE` produces an empty transaction; the only sign is a fresh
+  Relation message before the next change, whose rows simply carry the new column. A `strict`
+  mapping then rejects every write until someone updates it; `dynamic: false` keeps the new field in
+  `_source`, unindexed, and the pipeline keeps flowing.
+- *Types* travel as text: jsonb is its text form, arrays are `{1,NULL,3}` literals, timestamps can
+  be `infinity`. Whatever the stream does must match what the snapshot reader produces for the same
+  value, or a row looks different depending on which path indexed it.
+
+Side finding: ending a replication session can lose its last status update (Npgsql stops streaming
+with a cancel request on another connection, which can overtake the update still in the socket).
+The transaction is then delivered again next session: exactly the case at-least-once exists for.

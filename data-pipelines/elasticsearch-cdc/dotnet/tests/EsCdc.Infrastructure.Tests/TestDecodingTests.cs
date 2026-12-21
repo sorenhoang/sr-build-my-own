@@ -138,4 +138,18 @@ public class TestDecodingTests
 
         Assert.Equal(new TimeSpan(hours, minutes, 0), at.Offset);
     }
+
+    // Npgsql maps 'infinity' to the max/min value (the snapshot side); the stream must agree,
+    // and a parse error here would stop the pipeline on one row.
+    [Theory]
+    [InlineData("infinity", true)]
+    [InlineData("-infinity", false)]
+    public void Infinite_timestamps_become_max_and_min(string text, bool positive)
+    {
+        var line = $"table public.t: INSERT: id[uuid]:'{Id}' at[timestamp with time zone]:'{text}'";
+
+        var at = Assert.IsType<RowInserted>(TestDecoding.ParseChange(line, "id")).Row["at"];
+
+        Assert.Equal(positive ? DateTimeOffset.MaxValue : DateTimeOffset.MinValue, at);
+    }
 }

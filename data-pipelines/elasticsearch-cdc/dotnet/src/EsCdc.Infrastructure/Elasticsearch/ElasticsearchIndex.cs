@@ -27,6 +27,9 @@ public sealed class ElasticsearchIndex(HttpClient http, string name)
     //                default index.max_ngram_diff of 1, so that setting isn't needed.
     // token_chars letter+digit: spaces and punctuation split tokens, so no gram spans two words.
     // scaled_float ×100 stores prices as integers of cents: exact for 2 decimals, no float noise.
+    // "dynamic": false (M7, was strict): a column added by ALTER TABLE is kept in _source but not
+    // indexed, instead of every later write being rejected until the mapping is updated. To search
+    // it: add it to the mapping, then _update_by_query. Mapped fields still reject wrong types.
     private const string Definition = """
         {
           "settings": {
@@ -42,7 +45,7 @@ public sealed class ElasticsearchIndex(HttpClient http, string name)
             }
           },
           "mappings": {
-            "dynamic": "strict",
+            "dynamic": false,
             "properties": {
               "id":          { "type": "keyword" },
               "name": {
