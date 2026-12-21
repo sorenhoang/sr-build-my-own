@@ -15,7 +15,8 @@ builder.Services
     .AddInfrastructure(
         pgDsn: config["PG_DSN"] ?? "Host=localhost;Port=5432;Username=cdc;Password=cdc;Database=shop",
         elasticsearchUrl: new Uri(config["ES_URL"] ?? "http://localhost:9200"),
-        indexPrefix: "dotnet-");
+        indexPrefix: "dotnet-",
+        slotName: config["CDC_SLOT"] ?? "cdc_dotnet");
 
 builder.Services
     .AddControllers()
@@ -32,7 +33,7 @@ builder.Services
                 .Select(e => string.IsNullOrEmpty(e.ErrorMessage) ? e.Exception?.Message : e.ErrorMessage)),
         }));
 
-// Snapshot on startup (M1); the live CDC stream joins it in M3.
+// Snapshot on startup, then the live change stream (M2: polled with test_decoding).
 builder.Services.AddHostedService<CdcWorker>();
 
 // The UI is served from another origin (port 3000 or file://).

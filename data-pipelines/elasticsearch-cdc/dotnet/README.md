@@ -59,7 +59,7 @@ dotnet/
 │   ├── EsCdc.Domain/
 │   ├── EsCdc.Application/
 │   ├── EsCdc.Infrastructure/
-│   └── EsCdc.Presentation/        # web SDK; launchSettings → http://localhost:8080
+│   └── EsCdc.Presentation/        # web SDK; port 8080 set in appsettings.json (Kestrel)
 └── tests/
     ├── EsCdc.Domain.Tests/        # pure unit tests
     ├── EsCdc.Application.Tests/   # use cases against in-memory fake ports
@@ -90,6 +90,11 @@ dotnet test EsCdc.slnx --filter "Category!=Integration"  # skip tests that need 
 Integration tests (`[Trait("Category", "Integration")]`) need `docker compose up -d` in the feature
 folder (`ES_URL` overrides Elasticsearch's address the same way `PG_DSN` does for Postgres). If port 5432 is taken locally, run Postgres elsewhere and point the tests at it:
 `PG_DSN="Host=localhost;Port=55432;Username=cdc;Password=cdc;Database=shop" dotnet test EsCdc.slnx`.
+
+Change-stream tests create their own `cdc_test_*` replication slots and drop them afterwards. A
+killed test run can leave one behind, and a slot nobody reads keeps WAL forever, so check with
+`select slot_name from pg_replication_slots` and clean up with
+`select pg_drop_replication_slot(slot_name) from pg_replication_slots where slot_name like 'cdc_test_%'`.
 
 ## Dependencies
 

@@ -45,7 +45,7 @@ exactly-where-did-I-stop checkpointing, and the snapshot-vs-stream consistency p
 |---|---|---|
 | M0 | Infra + seed: compose up, schema, seed script, publication | `wal_level`, publications, `REPLICA IDENTITY` |
 | M1 | One-shot snapshot: `SELECT *` → ES `_bulk` | ES mappings, bulk API and its partial-failure response |
-| M2 | Poll logical decoding over SQL: `pg_logical_slot_get_changes` with `test_decoding` | slots, LSNs, why an unconsumed slot bloats WAL |
+| M2 | Poll logical decoding over SQL with `test_decoding`: `pg_logical_slot_peek_changes`, then `pg_replication_slot_advance` once ES has the changes (`get_changes` would consume them before they are safe) | slots, LSNs, why an unconsumed slot bloats WAL |
 | M3 | Streaming replication protocol: `START_REPLICATION` + pgoutput binary decoding | pgwire `CopyBoth`, XLogData/keepalive frames, big-endian parsing |
 | M4 | Apply to ES, batched per transaction | Begin/Commit boundaries, idempotent upserts by `_id` |
 | M5 | Checkpointing + crash safety: flush LSN after ES ack | write vs flush vs apply LSN, at-least-once semantics |
