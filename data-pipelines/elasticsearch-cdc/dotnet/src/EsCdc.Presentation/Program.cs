@@ -1,6 +1,7 @@
 using EsCdc.Application;
 using EsCdc.Domain.Products;
 using EsCdc.Infrastructure;
+using EsCdc.Presentation.Workers;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 
@@ -30,6 +31,9 @@ builder.Services
                 .SelectMany(entry => entry.Errors)
                 .Select(e => string.IsNullOrEmpty(e.ErrorMessage) ? e.Exception?.Message : e.ErrorMessage)),
         }));
+
+// Snapshot on startup (M1); the live CDC stream joins it in M3.
+builder.Services.AddHostedService<CdcWorker>();
 
 // The UI is served from another origin (port 3000 or file://).
 builder.Services.AddCors(cors => cors.AddDefaultPolicy(policy => policy
