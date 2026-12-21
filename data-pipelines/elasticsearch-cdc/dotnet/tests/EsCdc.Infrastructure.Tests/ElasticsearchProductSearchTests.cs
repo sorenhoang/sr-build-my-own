@@ -11,10 +11,7 @@ public sealed class ElasticsearchProductSearchTests : IAsyncLifetime
     private static readonly CancellationToken Ct = CancellationToken.None;
     private static readonly DateTimeOffset T0 = new(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
 
-    private readonly HttpClient _http = new()
-    {
-        BaseAddress = new Uri(Environment.GetEnvironmentVariable("ES_URL") ?? "http://localhost:9200"),
-    };
+    private readonly HttpClient _http = new() { BaseAddress = TestEnv.EsUrl };
 
     private readonly string _prefix = $"test-{Guid.NewGuid():N}-";
     private string IndexName => _prefix + "products";

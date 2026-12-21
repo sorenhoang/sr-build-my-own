@@ -12,10 +12,7 @@ public sealed class ElasticsearchSearchIndexTests : IAsyncLifetime
     private const string Table = "products";
     private static readonly CancellationToken Ct = CancellationToken.None;
 
-    private readonly HttpClient _http = new()
-    {
-        BaseAddress = new Uri(Environment.GetEnvironmentVariable("ES_URL") ?? "http://localhost:9200"),
-    };
+    private readonly HttpClient _http = new() { BaseAddress = TestEnv.EsUrl };
 
     private readonly string _prefix = $"test-{Guid.NewGuid():N}-";
     private string IndexName => _prefix + Table;

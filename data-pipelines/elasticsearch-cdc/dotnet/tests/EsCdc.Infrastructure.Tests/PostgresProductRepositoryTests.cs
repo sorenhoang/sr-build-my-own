@@ -9,7 +9,6 @@ namespace EsCdc.Infrastructure.Tests;
 [Trait("Category", "Integration")]
 public sealed class PostgresProductRepositoryTests : IAsyncLifetime
 {
-    private const string DefaultDsn = "Host=localhost;Port=5432;Username=cdc;Password=cdc;Database=shop";
 
     // Whole seconds: Postgres stores microseconds, .NET ticks are 100ns, so sub-microsecond
     // parts wouldn't survive the round trip and equality checks would flake.
@@ -17,7 +16,7 @@ public sealed class PostgresProductRepositoryTests : IAsyncLifetime
     private static readonly CancellationToken Ct = CancellationToken.None;
 
     private readonly NpgsqlDataSource _dataSource =
-        NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("PG_DSN") ?? DefaultDsn);
+        NpgsqlDataSource.Create(TestEnv.PgDsn);
     private readonly List<Guid> _created = [];
     private PostgresProductRepository Repo => new(_dataSource);
 

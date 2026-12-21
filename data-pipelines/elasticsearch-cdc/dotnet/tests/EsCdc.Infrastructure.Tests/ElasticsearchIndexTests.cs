@@ -11,10 +11,7 @@ public sealed class ElasticsearchIndexTests : IAsyncLifetime
 {
     private static readonly CancellationToken Ct = CancellationToken.None;
 
-    private readonly HttpClient _http = new()
-    {
-        BaseAddress = new Uri(Environment.GetEnvironmentVariable("ES_URL") ?? "http://localhost:9200"),
-    };
+    private readonly HttpClient _http = new() { BaseAddress = TestEnv.EsUrl };
 
     // Index names must be lowercase; "N" formatting gives lowercase hex without dashes.
     private readonly string _name = $"test-products-{Guid.NewGuid():N}";
