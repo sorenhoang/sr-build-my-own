@@ -58,13 +58,13 @@ public sealed class CdcWorkerTests : IAsyncLifetime
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private async Task<CdcWorker> Start(ISnapshotReader? reader = null, TimeSpan? retryDelay = null)
+    private async Task<CdcWorker> Start(ISnapshotReader? reader = null, TimeSpan? retryDelay = null, ISearchIndex? sink = null)
     {
         _worker = new CdcWorker(
             new ElasticsearchIndex(_http, IndexName),
             reader ?? new PostgresSnapshotReader(_dataSource),
             new PgOutputChangeStream(_dataSource, PgDsn, _slot, publication: "cdc_pub"),
-            new ElasticsearchSearchIndex(_http, _prefix),
+            sink ?? new ElasticsearchSearchIndex(_http, _prefix),
             NullLogger<CdcWorker>.Instance,
             retryDelay ?? TimeSpan.FromMilliseconds(10));
         await _worker.StartAsync(CancellationToken.None);
@@ -95,11 +95,12 @@ public sealed class CdcWorkerTests : IAsyncLifetime
         return (long)(await cmd.ExecuteScalarAsync())!;
     }
 
-    // GET _doc is realtime: no refresh needed. Null when the document doesn't exist.
+    // GET _doc is realtime: no refresh needed. Null when the document doesn't exist, or when the
+    // just-created index has no started shard yet (503): both mean "not there yet" to Eventually.
     private async Task<JsonElement?> Document(Guid id)
     {
         using var response = await _http.GetAsync($"{IndexName}/_doc/{id}");
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.ServiceUnavailable) return null;
         response.EnsureSuccessStatusCode();
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("_source").Clone();
     }
@@ -176,6 +177,122 @@ public sealed class CdcWorkerTests : IAsyncLifetime
         await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(worker.ExecuteTask!.IsCompleted);
+    }
+
+    // --- M5: crash safety. The guarantee is at-least-once: nothing is lost, some things repeat. ---
+
+    [Fact]
+    public async Task A_crash_between_writing_to_es_and_confirming_replays_the_transaction()
+    {
+        var id = Guid.CreateVersion7();
+        _created.Add(id);
+        var sink = new CrashAfterApplyOnce(new ElasticsearchSearchIndex(_http, _prefix), id);
+        await Start(sink: sink);
+        await UntilStreaming();
+
+        await Sql("insert into products (id, name, category, price) values ($1, 'Crash Lamp', 'test', 1)", id);
+
+        // Written, "crashed" before the confirm, so the reconnected stream delivered it again.
+        await Eventually(() => Task.FromResult(sink.Deliveries >= 2));
+        Assert.NotNull(await Document(id));
+        // ...and after the second, successful delivery the slot moved past it.
+        await Eventually(async () => await SlotLag() == 0);
+    }
+
+    [Fact]
+    public async Task Changes_are_held_back_while_elasticsearch_is_down_and_applied_once_it_is_back()
+    {
+        var id = Guid.CreateVersion7();
+        _created.Add(id);
+        var sink = new DownForFirstAttempts(new ElasticsearchSearchIndex(_http, _prefix), id, failures: 3);
+        await Start(sink: sink);
+        await UntilStreaming();
+
+        await Sql("insert into products (id, name, category, price) values ($1, 'Outage Lamp', 'test', 1)", id);
+
+        await Eventually(async () => await Document(id) is not null);
+        Assert.Equal(4, sink.Attempts); // 3 failures, then success; never skipped
+    }
+
+    [Fact]
+    public async Task A_delete_made_while_the_app_is_down_is_applied_after_restart()
+    {
+        var id = Guid.CreateVersion7();
+        _created.Add(id);
+        await Sql("insert into products (id, name, category, price) values ($1, 'Downtime Lamp', 'test', 1)", id);
+        var first = await Start();
+        await Eventually(async () => await Document(id) is not null);
+        await first.StopAsync(CancellationToken.None);
+
+        // App is down. The re-run snapshot only upserts, so only the slot can bring this delete.
+        await Sql("delete from products where id = $1", id);
+        await WaitForSlotRelease();
+        await Start();
+
+        await Eventually(async () => await Document(id) is null);
+    }
+
+    // Bytes of WAL between the server's current position and what the slot has confirmed.
+    // Other tests write to products concurrently, so "caught up" is checked against our own commit.
+    private async Task<long> SlotLag()
+    {
+        await using var cmd = _dataSource.CreateCommand(
+            "select pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)::bigint from pg_replication_slots where slot_name = $1");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = _slot });
+        var lag = (long)(await cmd.ExecuteScalarAsync())!;
+        // Concurrent writers can keep the head moving; treat "within the last few KB" as caught up.
+        return lag < 64 * 1024 ? 0 : lag;
+    }
+
+    // The row must reach ES through the stream, not through a still-running snapshot (which would
+    // pick it up too and hide what the stream does). An active slot means the stream session is open.
+    private async Task UntilStreaming() => await Eventually(async () => await SlotActive());
+
+    private async Task<bool> SlotActive()
+    {
+        await using var cmd = _dataSource.CreateCommand("select active from pg_replication_slots where slot_name = $1");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = _slot });
+        return await cmd.ExecuteScalarAsync() is true;
+    }
+
+    private async Task WaitForSlotRelease()
+    {
+        for (var i = 0; i < 50; i++)
+        {
+            await using var active = _dataSource.CreateCommand("select active from pg_replication_slots where slot_name = $1");
+            active.Parameters.Add(new NpgsqlParameter { Value = _slot });
+            if (await active.ExecuteScalarAsync() is not true) return;
+            await Task.Delay(100);
+        }
+    }
+
+    private static bool Touches(IReadOnlyList<ChangeEvent> changes, Guid id) =>
+        changes.Any(c => c is RowInserted r && r.Key == id.ToString());
+
+    // Writes to ES, then fails once for the marked row: the crash window between apply and confirm.
+    private sealed class CrashAfterApplyOnce(ISearchIndex inner, Guid id) : ISearchIndex
+    {
+        public int Deliveries { get; private set; }
+
+        public async Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, CancellationToken ct)
+        {
+            await inner.ApplyAsync(changes, ct);
+            if (Touches(changes, id) && ++Deliveries == 1)
+                throw new HttpRequestException("process died after the ES write");
+        }
+    }
+
+    // Elasticsearch unreachable for the first attempts at the marked row.
+    private sealed class DownForFirstAttempts(ISearchIndex inner, Guid id, int failures) : ISearchIndex
+    {
+        public int Attempts { get; private set; }
+
+        public async Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, CancellationToken ct)
+        {
+            if (Touches(changes, id) && ++Attempts <= failures)
+                throw new HttpRequestException("connection refused");
+            await inner.ApplyAsync(changes, ct);
+        }
     }
 
     private sealed class AfterReading(Func<Task> action, ISnapshotReader inner) : ISnapshotReader

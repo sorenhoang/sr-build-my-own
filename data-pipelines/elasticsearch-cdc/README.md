@@ -56,3 +56,38 @@ exactly-where-did-I-stop checkpointing, and the snapshot-vs-stream consistency p
 ## Learnings
 
 _Filled in as milestones land — the why, the surprises, and how the three languages differed._
+
+**M1 — snapshot.** A `_bulk` response is HTTP 200 even when items failed; the real result is the
+per-item `errors` flag. Search is near-real-time: a document is retrievable by id at once
+(`GET _doc` reads the translog) but searchable only after the next refresh (1s by default), which
+is most of the end-to-end latency from M3 on. `_delete_by_query` (used for TRUNCATE) only sees
+refreshed documents, so refresh first.
+
+**M2 — logical decoding over SQL.** The slot is the bookmark *and* the liability: it keeps WAL
+from its confirmed position on, also while the consumer is down, so an abandoned slot fills the
+disk. `pg_logical_slot_get_changes` consumes what it returns — a crash before the sink write loses
+it; `peek` + `pg_replication_slot_advance` after the write is the safe pair. Advancing to a
+transaction's COMMIT LSN skips exactly that transaction. Create the slot *before* the snapshot,
+or a row written between "snapshot finished reading" and "slot exists" is lost for good (a test
+reproduces it). `test_decoding` prints every value as text with its type name; converting it is
+what keeps streamed documents identical to snapshot ones.
+
+**M3 — streaming + pgoutput.** The server pushes each transaction at commit; no poll interval.
+pgoutput is binary, big-endian, NUL-terminated strings, values still in text format. Relation
+messages (table → columns, types, key flags) come once per session, not per change, so the decoder
+is stateful and must be per session. Key columns come from the Relation's flags; tables from the
+publication (test_decoding ignored publications). A slot's plugin is fixed at creation, so moving
+from M2 to M3 means a new slot. Only one session can read a slot at a time.
+
+**M4 — apply per transaction.** One transaction is the unit of confirmation, not of HTTP
+requests: a large transaction is split into several `_bulk` requests (ES rejects requests over
+100 MB, which would otherwise stall the pipeline forever) and the LSN is confirmed after the last
+one. Half-applied transactions are safe because every write is an idempotent upsert/delete by `_id`.
+
+**M5 — checkpointing.** A standby reports three positions: *write* (received), *flush* (durably
+stored), *apply* (applied). For a CDC sink "stored" and "applied" are the same event — Elasticsearch
+acknowledged the write — so flush = apply = the last applied COMMIT LSN, and the slot's
+`confirmed_flush_lsn` follows flush. Apply-then-confirm gives at-least-once: a crash in between
+replays the transaction (tested end to end); confirm-then-apply would be at-most-once and lose it.
+Testing it end to end needs care: a write made while the snapshot is still running reaches the
+sink through the snapshot, not the stream, and quietly hides the bug under test.

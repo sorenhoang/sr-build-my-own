@@ -6,21 +6,32 @@ using EsCdc.Domain.Changes;
 
 namespace EsCdc.Infrastructure.Elasticsearch;
 
-// Adapter for ISearchIndex: a batch of changes becomes one _bulk request.
+// Adapter for ISearchIndex: a batch of changes (one transaction, or one snapshot batch) becomes
+// _bulk requests, in order.
 //
 // Idempotency comes from _id = primary key: replaying a change after a crash (at-least-once
 // delivery) overwrites the same document instead of adding a duplicate, and deleting a document
-// that is already gone is reported as "not_found", not as an error.
+// that is already gone is reported as "not_found", not as an error. That's also why a transaction
+// split over several requests (or half-applied before a failure) is safe: the caller confirms the
+// LSN only after ApplyAsync returns, so a failure anywhere replays the whole transaction.
 //
 // Index per table: "{prefix}{table}", e.g. "dotnet-" + "products". The index must already exist
 // (ElasticsearchIndex.EnsureCreatedAsync); _bulk would otherwise auto-create it with a guessed mapping.
-public sealed class ElasticsearchSearchIndex(HttpClient http, string indexPrefix) : ISearchIndex
+public sealed class ElasticsearchSearchIndex(
+    HttpClient http, string indexPrefix, int maxActionsPerBulk = ElasticsearchSearchIndex.DefaultMaxActionsPerBulk)
+    : ISearchIndex
 {
+    // A request over ES's http.max_content_length (100 MB) is rejected on every retry, so a huge
+    // transaction sent as one _bulk would stall the pipeline for good. 1000 small documents is a
+    // few hundred KB. ponytail: counts actions, not bytes; a table with huge rows needs a byte cap.
+    public const int DefaultMaxActionsPerBulk = 1000;
+
     public async Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, CancellationToken ct)
     {
         // Order matters inside a transaction: a TRUNCATE must wipe only the rows written before it.
         // Truncate can't go in _bulk, so bulk lines are flushed around it.
         var bulk = new StringBuilder();
+        var actions = 0;
         foreach (var change in changes)
         {
             var index = indexPrefix + change.Table;
@@ -31,10 +42,17 @@ public sealed class ElasticsearchSearchIndex(HttpClient http, string indexPrefix
                 case RowDeleted c: AppendLine(bulk, new { delete = new { _index = index, _id = c.Key } }); break;
                 case TableTruncated:
                     await SendBulkAsync(bulk, ct);
+                    actions = 0;
                     await TruncateAsync(index, ct);
-                    break;
+                    continue;
                 default:
                     throw new NotSupportedException($"Unknown change: {change.GetType().Name}");
+            }
+
+            if (++actions == maxActionsPerBulk)
+            {
+                await SendBulkAsync(bulk, ct);
+                actions = 0;
             }
         }
         await SendBulkAsync(bulk, ct);

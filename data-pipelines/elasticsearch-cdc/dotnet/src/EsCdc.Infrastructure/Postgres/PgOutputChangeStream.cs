@@ -38,8 +38,10 @@ public sealed class PgOutputChangeStream(
     // Only one session can read a slot at a time; a second one fails with "slot is active".
     public async IAsyncEnumerable<Transaction> ReadAsync([EnumeratorCancellation] CancellationToken ct)
     {
-        // The data source's ConnectionString drops the password, hence the raw string.
-        await using var connection = new LogicalReplicationConnection(connectionString);
+        // The data source's ConnectionString drops the password, hence the raw string. The slot name
+        // as application_name makes this session easy to spot in pg_stat_replication.
+        await using var connection = new LogicalReplicationConnection(
+            new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = slotName }.ConnectionString);
         await connection.Open(ct);
         var decoder = new PgOutputDecoder(); // relation cache is per session
         var payload = new MemoryStream();

@@ -110,5 +110,36 @@ No MediatR / AutoMapper: use cases are plain classes called directly, mapping is
 
 ## Learnings (.NET)
 
-_Filled in per milestone: Clean Architecture costs vs benefits on a pipeline, `Channel<T>` and
-`IAsyncEnumerable` for streaming, `BinaryPrimitives` for pgoutput, cancellation and shutdown._
+**Clean Architecture on a pipeline.** Worth it where the outside world is swapped or faked: the
+CDC loop (`StreamChanges`) was written and tested against in-memory ports before any Postgres code
+existed, and M2 → M3 replaced the whole change stream without touching Application or Presentation
+logic. Ceremony where nothing varies: product CRUD is a pass-through, and the worker has to reach
+for concrete adapters (`EnsureSlotAsync`, `ElasticsearchIndex`) because setup steps don't fit the
+ports.
+
+**`IAsyncEnumerable` is the natural shape of a change stream.** `ReadAsync` yields a transaction,
+and the consumer's `await foreach` pulls the next one only after it has applied and confirmed the
+current one — backpressure for free, no `Channel<T>` needed so far. `[EnumeratorCancellation]`
+carries the token into the iterator; breaking out of the loop disposes the replication connection.
+
+**`BinaryPrimitives` + a `ref struct` reader** decode pgoutput without copies: big-endian reads
+straight off a `ReadOnlySpan<byte>`.
+
+**Npgsql replication API.** `LogicalReplicationConnection` handles the protocol;
+`StartLogicalReplication` (namespace `Npgsql.Replication.Internal`) hands over raw XLogData
+payloads, each a stream that must be read before the next message. `SetReplicationStatus` alone
+only records progress: it's sent with the next periodic status update (10s) and *not* on dispose,
+so `SendStatusUpdate` right after is what makes a confirm stick (a mutation test caught this).
+`NpgsqlDataSource.ConnectionString` omits the password, so the replication connection gets the raw
+string.
+
+**Hosting.** An exception escaping `BackgroundService.ExecuteAsync` stops the whole host (.NET 6+
+default), so the worker retries; `Task.Delay(…, stoppingToken)` makes shutdown end the wait.
+Minimal API vs controllers: controllers were chosen; `[ApiController]`'s ProblemDetails 400 had to
+be reshaped to the spec's `{error}`. UUID v7 has millisecond precision and random bits below it, so
+two ids from the same millisecond have no defined order (a flaky test found it).
+
+**Testing pipelines.** Mutation checks (break the code on purpose, expect a red test) found three
+tests that passed for the wrong reason: a snapshot-gap test that never hit the gap, `operator: and`
+on infix search not pinned, and crash tests that reached the sink through the snapshot instead of
+the stream.

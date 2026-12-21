@@ -117,6 +117,33 @@ public sealed class ElasticsearchSearchIndexTests : IAsyncLifetime
         Assert.Contains(id.ToString(), error.Message);
     }
 
+    // ES rejects a request over http.max_content_length (100 MB): a huge transaction sent as one
+    // _bulk would fail on every retry and stall the pipeline for good.
+    [Fact]
+    public async Task A_large_transaction_is_split_into_several_bulk_requests()
+    {
+        var counter = new BulkCounter { InnerHandler = new HttpClientHandler() };
+        using var http = new HttpClient(counter) { BaseAddress = TestEnv.EsUrl };
+        var ids = Enumerable.Range(0, 5).Select(_ => Guid.CreateVersion7()).ToList();
+
+        await new ElasticsearchSearchIndex(http, _prefix, maxActionsPerBulk: 2)
+            .ApplyAsync([.. ids.Select(id => Insert(id, "Laptop"))], Ct);
+
+        Assert.Equal(3, counter.BulkRequests); // 2 + 2 + 1
+        foreach (var id in ids) Assert.NotNull(await GetSource(id));
+    }
+
+    private sealed class BulkCounter : DelegatingHandler
+    {
+        public int BulkRequests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/_bulk")) BulkRequests++;
+            return base.SendAsync(request, ct);
+        }
+    }
+
     [Fact]
     public async Task Empty_batch_is_a_no_op()
     {

@@ -201,6 +201,33 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
         Assert.Single(await reading);
     }
 
+    // M5: the three positions a standby reports. write = received (Npgsql tracks it), flush and
+    // replay = what ConfirmAsync reports once Elasticsearch has the transaction.
+    [Fact]
+    public async Task Session_reports_its_progress_in_pg_stat_replication_under_the_slot_name()
+    {
+        var id = await Insert();
+        var stream = Stream();
+        using var cts = new CancellationTokenSource(Timeout);
+        for (var i = 0; i < 50 && await SlotActive(_slot); i++) await Task.Delay(100);
+
+        await foreach (var transaction in stream.ReadAsync(cts.Token))
+        {
+            await stream.ConfirmAsync(transaction.CommitLsn, cts.Token);
+            if (!Touches(transaction, id)) continue;
+
+            string? flush = null;
+            for (var i = 0; i < 50 && (flush is null || Lsn.Parse(flush) < transaction.CommitLsn); i++)
+            {
+                await Task.Delay(100);
+                flush = await Scalar<string>("select flush_lsn::text from pg_stat_replication where application_name = $1", _slot);
+            }
+            Assert.NotNull(flush); // found under application_name = slot name
+            Assert.True(Lsn.Parse(flush) >= transaction.CommitLsn);
+            break;
+        }
+    }
+
     [Fact]
     public async Task Confirm_outside_a_session_is_an_error()
     {
