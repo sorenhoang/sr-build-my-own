@@ -8,9 +8,7 @@ namespace EsCdc.Infrastructure.Postgres;
 // Adapter for IChangeStream, M2 flavour: logical decoding polled over plain SQL with test_decoding.
 // M3 replaces it with the streaming replication protocol (START_REPLICATION + pgoutput).
 //
-// The slot is the bookmark. Postgres keeps every WAL record from the slot's confirmed position on,
-// even while this app is down, and that's also the catch: an abandoned slot makes WAL pile up
-// until the disk is full. Drop slots you no longer read (pg_drop_replication_slot).
+// Kept as the M2 reference implementation; the app runs PgOutputChangeStream (M3).
 //
 // Peek + advance instead of get_changes: pg_logical_slot_get_changes consumes what it returns, so
 // a crash before the Elasticsearch write would lose those changes. Peeking leaves the slot where it
@@ -37,32 +35,7 @@ public sealed class PostgresPollingChangeStream(
 
     public string SlotName => slotName;
 
-    // Must run before the snapshot: every change committed after this point is kept by the slot,
-    // so whatever the snapshot misses, the stream replays.
-    public async Task EnsureSlotAsync(CancellationToken ct)
-    {
-        await using var find = dataSource.CreateCommand(
-            "select plugin from pg_replication_slots where slot_name = $1 and database = current_database()");
-        find.Parameters.Add(new NpgsqlParameter { Value = slotName });
-        switch (await find.ExecuteScalarAsync(ct))
-        {
-            case null:
-                await using (var create = dataSource.CreateCommand("select pg_create_logical_replication_slot($1, $2)"))
-                {
-                    create.Parameters.Add(new NpgsqlParameter { Value = slotName });
-                    create.Parameters.Add(new NpgsqlParameter { Value = Plugin });
-                    await create.ExecuteNonQueryAsync(ct);
-                }
-                break;
-            case Plugin:
-                break;
-            case var other:
-                // A slot's output plugin is fixed at creation (M2 test_decoding vs M3 pgoutput).
-                throw new InvalidOperationException(
-                    $"Slot '{slotName}' uses the {other} plugin, this reader needs {Plugin}. " +
-                    $"Drop it (select pg_drop_replication_slot('{slotName}')) or set CDC_SLOT to another name.");
-        }
-    }
+    public Task EnsureSlotAsync(CancellationToken ct) => ReplicationSlots.EnsureAsync(dataSource, slotName, Plugin, ct);
 
     // Never ends on its own: polls until cancelled. Each poll starts at the slot's confirmed
     // position, so transactions yielded but not confirmed (ES write failed) come back next time.

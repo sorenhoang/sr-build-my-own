@@ -15,7 +15,8 @@ public class DependencyInjectionTests
                 pgDsn: "Host=localhost;Username=cdc;Password=cdc;Database=shop",
                 elasticsearchUrl: new Uri("http://localhost:9200"),
                 indexPrefix: "dotnet-",
-                slotName: "cdc_dotnet")
+                slotName: "cdc_dotnet",
+                publication: "cdc_pub")
             .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
 
     [Fact]
@@ -27,8 +28,8 @@ public class DependencyInjectionTests
         Assert.IsType<ElasticsearchProductSearch>(provider.GetRequiredService<IProductSearch>());
         Assert.IsType<ElasticsearchSearchIndex>(provider.GetRequiredService<ISearchIndex>());
         Assert.IsType<PostgresSnapshotReader>(provider.GetRequiredService<ISnapshotReader>());
-        Assert.Same(provider.GetRequiredService<PostgresPollingChangeStream>(), provider.GetRequiredService<IChangeStream>());
-        Assert.Equal("cdc_dotnet", provider.GetRequiredService<PostgresPollingChangeStream>().SlotName);
+        Assert.Same(provider.GetRequiredService<PgOutputChangeStream>(), provider.GetRequiredService<IChangeStream>());
+        Assert.Equal("cdc_dotnet", provider.GetRequiredService<PgOutputChangeStream>().SlotName);
     }
 
     [Fact]

@@ -49,6 +49,6 @@ mkdir tests && uv run pytest
 
 | Category | Feature | .NET | Go | Python |
 |---|---|---|---|---|
-| data-pipelines | [elasticsearch-cdc](data-pipelines/elasticsearch-cdc/) — stream Postgres changes into Elasticsearch via logical replication | 🚧 M3 | — | — |
+| data-pipelines | [elasticsearch-cdc](data-pipelines/elasticsearch-cdc/) — stream Postgres changes into Elasticsearch via logical replication | 🚧 M4 | — | — |
 
 Status: `—` not started · `🚧 M<n>` in progress at milestone n · `✅` done

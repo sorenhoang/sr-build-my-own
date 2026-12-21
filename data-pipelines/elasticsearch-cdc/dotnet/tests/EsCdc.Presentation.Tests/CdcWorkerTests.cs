@@ -18,8 +18,9 @@ public sealed class CdcWorkerTests : IAsyncLifetime
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
-    private readonly NpgsqlDataSource _dataSource = NpgsqlDataSource.Create(
-        Environment.GetEnvironmentVariable("PG_DSN") ?? "Host=localhost;Port=5432;Username=cdc;Password=cdc;Database=shop");
+    private static readonly string PgDsn =
+        Environment.GetEnvironmentVariable("PG_DSN") ?? "Host=localhost;Port=5432;Username=cdc;Password=cdc;Database=shop";
+    private readonly NpgsqlDataSource _dataSource = NpgsqlDataSource.Create(PgDsn);
     private readonly HttpClient _http = new()
     {
         BaseAddress = new Uri(Environment.GetEnvironmentVariable("ES_URL") ?? "http://localhost:9200"),
@@ -35,6 +36,14 @@ public sealed class CdcWorkerTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         if (_worker is not null) await _worker.StopAsync(CancellationToken.None);
+        // The walsender of the just-closed session can hold the slot for a moment.
+        for (var i = 0; i < 50; i++)
+        {
+            await using var active = _dataSource.CreateCommand("select active from pg_replication_slots where slot_name = $1");
+            active.Parameters.Add(new NpgsqlParameter { Value = _slot });
+            if (await active.ExecuteScalarAsync() is not true) break;
+            await Task.Delay(100);
+        }
         await Sql("select pg_drop_replication_slot($1) from pg_replication_slots where slot_name = $1", _slot);
         await Sql("delete from products where id = any($1)", _created.ToArray());
         await _http.DeleteAsync(IndexName);
@@ -54,7 +63,7 @@ public sealed class CdcWorkerTests : IAsyncLifetime
         _worker = new CdcWorker(
             new ElasticsearchIndex(_http, IndexName),
             reader ?? new PostgresSnapshotReader(_dataSource),
-            new PostgresPollingChangeStream(_dataSource, _slot, pollInterval: TimeSpan.FromMilliseconds(50)),
+            new PgOutputChangeStream(_dataSource, PgDsn, _slot, publication: "cdc_pub"),
             new ElasticsearchSearchIndex(_http, _prefix),
             NullLogger<CdcWorker>.Instance,
             retryDelay ?? TimeSpan.FromMilliseconds(10));

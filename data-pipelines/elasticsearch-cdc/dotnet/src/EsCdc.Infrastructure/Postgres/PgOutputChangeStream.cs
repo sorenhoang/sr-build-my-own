@@ -1,0 +1,82 @@
+using System.Runtime.CompilerServices;
+using EsCdc.Application.Cdc;
+using EsCdc.Domain.Changes;
+using Npgsql;
+using Npgsql.Replication;
+using Npgsql.Replication.Internal;
+using Npgsql.Replication.PgOutput;
+using NpgsqlTypes;
+
+namespace EsCdc.Infrastructure.Postgres;
+
+// Adapter for IChangeStream, M3: the streaming replication protocol with the pgoutput plugin.
+//
+// Split of work: Npgsql's LogicalReplicationConnection speaks the replication protocol (the
+// "replication=database" handshake, START_REPLICATION, the CopyBoth sub-protocol, XLogData frames,
+// answering keepalives, periodic standby status updates). Each XLogData payload is handed over as
+// raw bytes and decoded by PgOutputDecoder, which is the part this milestone is about.
+//
+// Push instead of poll: the server sends each transaction as soon as it commits, so latency is
+// network + Elasticsearch's refresh, not a poll interval.
+public sealed class PgOutputChangeStream(
+    NpgsqlDataSource dataSource,
+    string connectionString,
+    string slotName,
+    string publication) : IChangeStream
+{
+    private const string Plugin = "pgoutput";
+
+    // The connection of the running ReadAsync: ConfirmAsync reports progress over it.
+    private LogicalReplicationConnection? _connection;
+
+    public string SlotName => slotName;
+
+    public Task EnsureSlotAsync(CancellationToken ct) => ReplicationSlots.EnsureAsync(dataSource, slotName, Plugin, ct);
+
+    // Never ends on its own. Starts at the slot's confirmed position (walLocation: null), so after a
+    // restart or a failed ES write, every unconfirmed transaction is sent again: at-least-once.
+    // Only one session can read a slot at a time; a second one fails with "slot is active".
+    public async IAsyncEnumerable<Transaction> ReadAsync([EnumeratorCancellation] CancellationToken ct)
+    {
+        // The data source's ConnectionString drops the password, hence the raw string.
+        await using var connection = new LogicalReplicationConnection(connectionString);
+        await connection.Open(ct);
+        var decoder = new PgOutputDecoder(); // relation cache is per session
+        var payload = new MemoryStream();
+        _connection = connection;
+        try
+        {
+            // proto_version 1: whole transactions, sent after commit. publication_names: which
+            // tables (cdc_pub = products), unlike test_decoding which decoded every table.
+            var messages = connection.StartLogicalReplication(
+                new PgOutputReplicationSlot(slotName), ct, walLocation: null,
+                options: [new("proto_version", "1"), new("publication_names", publication)]);
+
+            await foreach (var message in messages)
+            {
+                // The payload is a stream over the socket and must be read before the next message.
+                payload.SetLength(0);
+                await message.Data.CopyToAsync(payload, ct);
+                if (decoder.Decode(payload.GetBuffer().AsSpan(0, (int)payload.Length)) is { } transaction)
+                    yield return transaction;
+            }
+        }
+        finally
+        {
+            _connection = null;
+        }
+    }
+
+    // Standby status update: "flushed up to here". Postgres then moves the slot's
+    // confirmed_flush_lsn and may recycle the WAL before it. Sent right away, not on Npgsql's next
+    // periodic update (10s), so a restart re-sends as little as possible.
+    // ponytail: when only unpublished tables change, nothing is confirmed and the slot lags (and
+    // retains WAL) until the next products change; M8 adds lag metrics and keepalive-based advancing.
+    public async Task ConfirmAsync(Lsn lsn, CancellationToken ct)
+    {
+        var connection = _connection
+            ?? throw new InvalidOperationException("ConfirmAsync must be called while ReadAsync is running");
+        connection.SetReplicationStatus(new NpgsqlLogSequenceNumber(lsn.Value));
+        await connection.SendStatusUpdate(ct);
+    }
+}

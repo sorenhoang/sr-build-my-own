@@ -18,7 +18,7 @@ public static class DependencyInjection
     // pool, and one HttpClient per base address is the recommended way to reuse its sockets.
     // The container disposes both on shutdown.
     public static IServiceCollection AddInfrastructure(
-        this IServiceCollection services, string pgDsn, Uri elasticsearchUrl, string indexPrefix, string slotName)
+        this IServiceCollection services, string pgDsn, Uri elasticsearchUrl, string indexPrefix, string slotName, string publication)
     {
         var productsIndex = indexPrefix + "products";
 
@@ -33,8 +33,10 @@ public static class DependencyInjection
         services.AddSingleton<IProductRepository, PostgresProductRepository>();
         services.AddSingleton<ISnapshotReader, PostgresSnapshotReader>();
         // One instance behind both types: the worker needs the concrete one for EnsureSlotAsync.
-        services.AddSingleton(sp => new PostgresPollingChangeStream(sp.GetRequiredService<NpgsqlDataSource>(), slotName));
-        services.AddSingleton<IChangeStream>(sp => sp.GetRequiredService<PostgresPollingChangeStream>());
+        // M3: streaming replication + pgoutput (PostgresPollingChangeStream is the M2 version).
+        services.AddSingleton(sp => new PgOutputChangeStream(
+            sp.GetRequiredService<NpgsqlDataSource>(), pgDsn, slotName, publication));
+        services.AddSingleton<IChangeStream>(sp => sp.GetRequiredService<PgOutputChangeStream>());
         services.AddSingleton<IProductSearch>(sp => new ElasticsearchProductSearch(Es(sp), productsIndex));
         services.AddSingleton<ISearchIndex>(sp => new ElasticsearchSearchIndex(Es(sp), indexPrefix));
         services.AddSingleton(sp => new ElasticsearchIndex(Es(sp), productsIndex));

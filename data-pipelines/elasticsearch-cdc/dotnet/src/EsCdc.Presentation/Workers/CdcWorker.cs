@@ -19,7 +19,7 @@ namespace EsCdc.Presentation.Workers;
 public sealed class CdcWorker(
     ElasticsearchIndex index,
     ISnapshotReader reader,
-    PostgresPollingChangeStream stream,
+    PgOutputChangeStream stream,
     ISearchIndex sink,
     ILogger<CdcWorker> logger,
     TimeSpan? retryDelay = null) : BackgroundService

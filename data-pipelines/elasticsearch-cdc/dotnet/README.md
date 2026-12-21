@@ -104,7 +104,7 @@ killed test run can leave one behind, and a slot nobody reads keeps WAL forever,
 | Microsoft.Extensions.DependencyInjection.Abstractions 10.0.x | Application | `AddApplication()` describes registrations; the host owns the container. Pinned to 10.x to match the ASP.NET Core 10 shared framework (`dotnet add` defaults to 11.x). |
 | xUnit (+ Microsoft.Extensions.DependencyInjection in tests) | tests | Template default; the container verifies `AddApplication()` wiring. |
 | Microsoft.AspNetCore.Mvc.Testing 10.0.x | tests | `WebApplicationFactory` hosts the real pipeline in memory, so the API contract is tested over HTTP without opening a port. |
-| Npgsql 10.0.x | Infrastructure | Plain SQL for the product repository, snapshot and slot management. Pinned to 10.x: Npgsql 11 pulls `Microsoft.Extensions.*` 11.x into a .NET 10 app. Whether replication (M3) uses Npgsql's `LogicalReplicationConnection` or a hand-written pgwire client is still open — writing it by hand is the more educational path. |
+| Npgsql 10.0.x | Infrastructure | Plain SQL for the product repository, snapshot and slot management. Pinned to 10.x: Npgsql 11 pulls `Microsoft.Extensions.*` 11.x into a .NET 10 app. M3 uses its `LogicalReplicationConnection` for the replication protocol (handshake, CopyBoth, keepalives, status updates) through the raw `StartLogicalReplication` API, and decodes pgoutput itself (`PgOutputDecoder`) instead of Npgsql's built-in decoder: the binary format is the lesson, the socket plumbing isn't. |
 
 No MediatR / AutoMapper: use cases are plain classes called directly, mapping is explicit code.
 

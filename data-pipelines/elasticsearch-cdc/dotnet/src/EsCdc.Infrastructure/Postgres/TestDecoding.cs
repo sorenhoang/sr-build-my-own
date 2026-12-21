@@ -12,8 +12,7 @@ namespace EsCdc.Infrastructure.Postgres;
 //   COMMIT 757 (at 2026-12-21 16:57:14.737104+00)
 //
 // Every value is text: Postgres' output format for its type, with the type name in brackets.
-// Converting by that name is what keeps a streamed document identical to a snapshot one (which
-// Npgsql already typed); a raw "2026-12-21 16:57:14+00" string would be rejected by the date field.
+// PostgresText converts by that name, so a streamed document matches a snapshot one.
 //
 // test_decoding is meant for humans and tests, not production: it's slow to produce and parse, and
 // its format isn't a stable contract. M3 replaces it with pgoutput, the binary plugin.
@@ -26,7 +25,7 @@ public static class TestDecoding
     {
         var open = data.IndexOf(" (at ", StringComparison.Ordinal);
         var xid = uint.Parse(data.AsSpan("COMMIT ".Length, open - "COMMIT ".Length), CultureInfo.InvariantCulture);
-        return (xid, ParseTimestamp(data[(open + " (at ".Length)..^1]));
+        return (xid, PostgresText.ParseTimestamp(data[(open + " (at ".Length)..^1]));
     }
 
     // keyColumn: test_decoding doesn't mark the primary key, so the caller names it.
@@ -100,7 +99,7 @@ public static class TestDecoding
                     i++;
                     break;
                 }
-                row[name] = Convert(type, value.ToString());
+                row[name] = PostgresText.Convert(type, value.ToString());
             }
             else
             {
@@ -115,65 +114,10 @@ public static class TestDecoding
                     "unchanged-toast-datum" => throw new NotSupportedException(
                         $"Column '{name}' is an unchanged TOAST value: the change doesn't carry it, " +
                         "so indexing the row would blank it. Needs REPLICA IDENTITY FULL or a merge (M7)."),
-                    _ => Convert(type, raw),
+                    _ => PostgresText.Convert(type, raw),
                 };
             }
         }
         return row;
-    }
-
-    // ponytail: the types this schema uses plus common scalars; anything else stays a string
-    // (fine for text-like types, wrong for json/jsonb, which would need parsing into objects: M7).
-    private static object? Convert(string type, string text) => type switch
-    {
-        "uuid" => Guid.Parse(text),
-        "numeric" => decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture),
-        "smallint" or "integer" or "bigint" => long.Parse(text, CultureInfo.InvariantCulture),
-        "real" or "double precision" => double.Parse(text, CultureInfo.InvariantCulture),
-        "boolean" => text == "true",
-        "timestamp with time zone" => ParseTimestamp(text),
-        _ when type.EndsWith("[]", StringComparison.Ordinal) => ParseArray(type[..^2], text),
-        _ => text,
-    };
-
-    // Postgres' timestamptz output: "2026-12-21 16:57:14.736588+00", offset as +HH or +HH:MM,
-    // fraction optional. Sub-tick digits can't occur: Postgres stops at microseconds.
-    private static readonly string[] TimestampFormats =
-        ["yyyy-MM-dd HH:mm:ss.FFFFFFzz", "yyyy-MM-dd HH:mm:ss.FFFFFFzzz"];
-
-    private static DateTimeOffset ParseTimestamp(string text) =>
-        DateTimeOffset.ParseExact(text, TimestampFormats, CultureInfo.InvariantCulture, DateTimeStyles.None);
-
-    // One-dimensional array literal: {a,"b c","d\"e",NULL}. Elements with spaces, commas, quotes
-    // or backslashes are double-quoted with backslash escapes; only an unquoted NULL is SQL NULL.
-    // Text-like elements come back as string?[], the same CLR type Npgsql gives the snapshot.
-    private static object ParseArray(string elementType, string literal)
-    {
-        var items = new List<string?>();
-        for (var i = 1; i < literal.Length - 1; i++)
-        {
-            if (literal[i] == '"')
-            {
-                var item = new StringBuilder();
-                for (i++; literal[i] != '"'; i++)
-                {
-                    if (literal[i] == '\\') i++;
-                    item.Append(literal[i]);
-                }
-                items.Add(item.ToString());
-                i++; // past the closing quote, onto the comma (or the closing brace)
-            }
-            else
-            {
-                var end = literal.IndexOf(',', i);
-                if (end < 0) end = literal.Length - 1;
-                var raw = literal[i..end];
-                items.Add(raw == "NULL" ? null : raw);
-                i = end;
-            }
-        }
-
-        var converted = items.Select(item => item is null ? null : Convert(elementType, item)).ToArray();
-        return converted.All(item => item is null or string) ? converted.Cast<string?>().ToArray() : converted;
     }
 }
