@@ -33,7 +33,7 @@ drops unused references, so checking assemblies would miss a bad reference until
 | `EsCdc.Domain` | `Lsn` value object, `ChangeEvent` (Insert/Update/Delete/Truncate), `Transaction`, `TableSchema`, document-id rule | nothing (no NuGet packages either) |
 | `EsCdc.Application` | CDC ports: `IChangeStream`, `ISnapshotReader`, `ISearchIndex`; use cases `RunSnapshot`, `StreamChanges` (apply a transaction → ES → confirm LSN). Product: `IProductService`/`ProductService` + ports `IProductRepository`, `IProductSearch`. `AddApplication()` | Domain |
 | `EsCdc.Infrastructure` | Adapters: Npgsql snapshot reader, replication connection + pgoutput decoder, `HttpClient` bulk writer, `AddInfrastructure()` DI extension | Application |
-| `EsCdc.Presentation` | `Program.cs`, `Endpoints/` (per `../api-spec.md` once it exists), `Workers/` (`BackgroundService` running `StreamChanges`) | Application, Infrastructure |
+| `EsCdc.Presentation` | `Program.cs`, `Controllers/` (per `../api-spec.md`), `Workers/` (`BackgroundService` running `StreamChanges`) | Application, Infrastructure |
 
 Rule of thumb when unsure where code goes: *does it know about Postgres, HTTP or ASP.NET?*
 Yes → Infrastructure/Presentation. *Is it a decision about CDC semantics (ordering, idempotency,
@@ -64,6 +64,7 @@ dotnet/
     ├── EsCdc.Domain.Tests/        # pure unit tests
     ├── EsCdc.Application.Tests/   # use cases against in-memory fake ports
     ├── EsCdc.Infrastructure.Tests/# pgoutput byte[] → message; integration vs docker-compose
+    ├── EsCdc.Presentation.Tests/  # HTTP contract (api-spec.md) in-process, ports faked
     └── EsCdc.Architecture.Tests/  # dependency rule
 ```
 
@@ -87,7 +88,7 @@ dotnet test EsCdc.slnx --filter "Category!=Integration"  # skip tests that need 
 ```
 
 Integration tests (`[Trait("Category", "Integration")]`) need `docker compose up -d` in the feature
-folder. If port 5432 is taken locally, run Postgres elsewhere and point the tests at it:
+folder (`ES_URL` overrides Elasticsearch's address the same way `PG_DSN` does for Postgres). If port 5432 is taken locally, run Postgres elsewhere and point the tests at it:
 `PG_DSN="Host=localhost;Port=55432;Username=cdc;Password=cdc;Database=shop" dotnet test EsCdc.slnx`.
 
 ## Dependencies
@@ -97,6 +98,7 @@ folder. If port 5432 is taken locally, run Postgres elsewhere and point the test
 | ASP.NET Core (shared framework) | Presentation | Hosting, DI, config and HTTP are not the point of this exercise. |
 | Microsoft.Extensions.DependencyInjection.Abstractions 10.0.x | Application | `AddApplication()` describes registrations; the host owns the container. Pinned to 10.x to match the ASP.NET Core 10 shared framework (`dotnet add` defaults to 11.x). |
 | xUnit (+ Microsoft.Extensions.DependencyInjection in tests) | tests | Template default; the container verifies `AddApplication()` wiring. |
+| Microsoft.AspNetCore.Mvc.Testing 10.0.x | tests | `WebApplicationFactory` hosts the real pipeline in memory, so the API contract is tested over HTTP without opening a port. |
 | Npgsql 10.0.x | Infrastructure | Plain SQL for the product repository, snapshot and slot management. Pinned to 10.x: Npgsql 11 pulls `Microsoft.Extensions.*` 11.x into a .NET 10 app. Whether replication (M3) uses Npgsql's `LogicalReplicationConnection` or a hand-written pgwire client is still open — writing it by hand is the more educational path. |
 
 No MediatR / AutoMapper: use cases are plain classes called directly, mapping is explicit code.

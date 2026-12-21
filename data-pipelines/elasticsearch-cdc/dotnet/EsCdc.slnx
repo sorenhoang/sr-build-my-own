@@ -10,5 +10,6 @@
     <Project Path="tests/EsCdc.Architecture.Tests/EsCdc.Architecture.Tests.csproj" />
     <Project Path="tests/EsCdc.Domain.Tests/EsCdc.Domain.Tests.csproj" />
     <Project Path="tests/EsCdc.Infrastructure.Tests/EsCdc.Infrastructure.Tests.csproj" />
+    <Project Path="tests/EsCdc.Presentation.Tests/EsCdc.Presentation.Tests.csproj" />
   </Folder>
 </Solution>
