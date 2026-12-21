@@ -34,7 +34,7 @@ builder.Services
                 .Select(e => string.IsNullOrEmpty(e.ErrorMessage) ? e.Exception?.Message : e.ErrorMessage)),
         }));
 
-// Snapshot on startup, then the live change stream (M3: streaming replication + pgoutput).
+// Initial load on the first start (M6: under the slot's exported snapshot), then the live change stream.
 builder.Services.AddHostedService<CdcWorker>();
 
 // The UI is served from another origin (port 3000 or file://).

@@ -58,11 +58,14 @@ public sealed class CdcWorkerTests : IAsyncLifetime
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private async Task<CdcWorker> Start(ISnapshotReader? reader = null, TimeSpan? retryDelay = null, ISearchIndex? sink = null)
+    private PostgresSnapshotReader Reader(string snapshot) => new(_dataSource, snapshot);
+
+    private async Task<CdcWorker> Start(
+        Func<string, ISnapshotReader>? snapshotAt = null, TimeSpan? retryDelay = null, ISearchIndex? sink = null)
     {
         _worker = new CdcWorker(
             new ElasticsearchIndex(_http, IndexName),
-            reader ?? new PostgresSnapshotReader(_dataSource),
+            snapshotAt ?? Reader,
             new PgOutputChangeStream(_dataSource, PgDsn, _slot, publication: "cdc_pub"),
             sink ?? new ElasticsearchSearchIndex(_http, _prefix),
             NullLogger<CdcWorker>.Instance,
@@ -145,11 +148,9 @@ public sealed class CdcWorkerTests : IAsyncLifetime
         _created.Add(id);
         // The insert lands right after the snapshot has read the table: too late for the snapshot,
         // so only the slot can deliver it. With the slot created after the snapshot it'd be lost.
-        var reader = new AfterReading(() => Sql(
+        await Start(snapshot => new AfterReading(() => Sql(
             "insert into products (id, name, category, price) values ($1, 'During Snapshot', 'test', 1)", id),
-            new PostgresSnapshotReader(_dataSource));
-
-        await Start(reader);
+            Reader(snapshot)));
 
         await Eventually(async () => await Document(id) is not null);
     }
@@ -157,22 +158,23 @@ public sealed class CdcWorkerTests : IAsyncLifetime
     [Fact]
     public async Task A_failed_snapshot_is_retried_instead_of_crashing_the_app()
     {
-        var reader = new FailsOnceReader(new PostgresSnapshotReader(_dataSource));
+        var calls = 0;
 
-        await Start(reader);
+        // Postgres not being ready yet on the first attempt.
+        await Start(snapshot => ++calls == 1 ? new AlwaysFailsReader() : Reader(snapshot));
 
         await Eventually(async () =>
         {
             await _http.PostAsync($"{IndexName}/_refresh", null);
             return await IndexedCount() >= await TableCount();
         });
-        Assert.Equal(2, reader.Calls);
+        Assert.Equal(2, calls);
     }
 
     [Fact]
     public async Task Stopping_while_waiting_to_retry_ends_cleanly()
     {
-        var worker = await Start(new AlwaysFailsReader(), retryDelay: TimeSpan.FromMinutes(5));
+        var worker = await Start(_ => new AlwaysFailsReader(), retryDelay: TimeSpan.FromMinutes(5));
 
         await worker.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -224,12 +226,59 @@ public sealed class CdcWorkerTests : IAsyncLifetime
         await Eventually(async () => await Document(id) is not null);
         await first.StopAsync(CancellationToken.None);
 
-        // App is down. The re-run snapshot only upserts, so only the slot can bring this delete.
+        // App is down. Only the slot can bring this delete: a snapshot (not rerun since M6) only upserts.
         await Sql("delete from products where id = $1", id);
         await WaitForSlotRelease();
         await Start();
 
         await Eventually(async () => await Document(id) is null);
+    }
+
+    // --- M6: the initial load runs once per slot, under the slot's exported snapshot. ---
+
+    [Fact]
+    public async Task A_restart_resumes_the_slot_without_a_new_snapshot()
+    {
+        var snapshots = 0;
+        ISnapshotReader Counting(string snapshot) { snapshots++; return Reader(snapshot); }
+        var first = await Start(Counting);
+        await UntilStreaming();
+        await first.StopAsync(CancellationToken.None);
+        await WaitForSlotRelease();
+
+        var id = Guid.CreateVersion7();
+        _created.Add(id);
+        await Sql("insert into products (id, name, category, price) values ($1, 'Restart Lamp', 'test', 1)", id);
+        await Start(Counting);
+
+        await Eventually(async () => await Document(id) is not null);
+        Assert.Equal(1, snapshots);
+    }
+
+    [Fact]
+    public async Task An_initial_load_cut_short_is_redone_on_the_next_start()
+    {
+        // The slot exists from the moment the load starts. Without a record that the load finished,
+        // the next start would see the slot, skip the snapshot and leave the index half empty.
+        var first = await Start(_ => new HangsReader());
+        await Eventually(SlotExists);
+        await first.StopAsync(CancellationToken.None);
+        await WaitForSlotRelease();
+
+        await Start();
+
+        await Eventually(async () =>
+        {
+            await _http.PostAsync($"{IndexName}/_refresh", null);
+            return await IndexedCount() >= await TableCount();
+        });
+    }
+
+    private async Task<bool> SlotExists()
+    {
+        await using var cmd = _dataSource.CreateCommand("select count(*) from pg_replication_slots where slot_name = $1");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = _slot });
+        return (long)(await cmd.ExecuteScalarAsync())! == 1;
     }
 
     // Bytes of WAL between the server's current position and what the slot has confirmed.
@@ -304,13 +353,13 @@ public sealed class CdcWorkerTests : IAsyncLifetime
         }
     }
 
-    // Simulates Postgres not being ready yet on the first attempt.
-    private sealed class FailsOnceReader(ISnapshotReader inner) : ISnapshotReader
+    private sealed class HangsReader : ISnapshotReader
     {
-        public int Calls { get; private set; }
-
-        public IAsyncEnumerable<RowInserted> ReadAsync(CancellationToken ct) =>
-            ++Calls == 1 ? throw new NpgsqlException("connection refused") : inner.ReadAsync(ct);
+        public async IAsyncEnumerable<RowInserted> ReadAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
+            yield break;
+        }
     }
 
     private sealed class AlwaysFailsReader : ISnapshotReader

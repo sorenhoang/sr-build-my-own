@@ -33,16 +33,44 @@ public sealed class PgOutputChangeStream(
 
     public Task EnsureSlotAsync(CancellationToken ct) => ReplicationSlots.EnsureAsync(dataSource, slotName, Plugin, ct);
 
+    public Task<bool> SlotExistsAsync(CancellationToken ct) => ReplicationSlots.ExistsAsync(dataSource, slotName, Plugin, ct);
+
+    // M6: (re)creates the slot over the replication protocol with EXPORT_SNAPSHOT and runs
+    // initialLoad(snapshotName, consistentPoint) while that snapshot is still valid.
+    //
+    // The exported snapshot is the database exactly at the slot's consistent point: everything
+    // committed before it is visible, and the slot streams everything committed after it. It is
+    // only importable while this replication connection stays open and idle, which is why the
+    // load runs inside this call instead of after it.
+    //
+    // An existing slot is dropped first: its position has nothing to do with the new snapshot.
+    public async Task CreateSlotAsync(Func<string, Lsn, CancellationToken, Task> initialLoad, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        if (await SlotExistsAsync(ct))
+            await connection.DropReplicationSlot(slotName, wait: true, ct); // wait: a closing session may still hold it
+
+        var slot = await connection.CreatePgOutputReplicationSlot(
+            slotName, slotSnapshotInitMode: LogicalSlotSnapshotInitMode.Export, cancellationToken: ct);
+        await initialLoad(slot.SnapshotName!, new Lsn((ulong)slot.ConsistentPoint), ct);
+    }
+
+    // The data source's ConnectionString drops the password, hence the raw string. The slot name
+    // as application_name makes this session easy to spot in pg_stat_replication.
+    private async Task<LogicalReplicationConnection> OpenAsync(CancellationToken ct)
+    {
+        var connection = new LogicalReplicationConnection(
+            new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = slotName }.ConnectionString);
+        await connection.Open(ct);
+        return connection;
+    }
+
     // Never ends on its own. Starts at the slot's confirmed position (walLocation: null), so after a
     // restart or a failed ES write, every unconfirmed transaction is sent again: at-least-once.
     // Only one session can read a slot at a time; a second one fails with "slot is active".
     public async IAsyncEnumerable<Transaction> ReadAsync([EnumeratorCancellation] CancellationToken ct)
     {
-        // The data source's ConnectionString drops the password, hence the raw string. The slot name
-        // as application_name makes this session easy to spot in pg_stat_replication.
-        await using var connection = new LogicalReplicationConnection(
-            new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = slotName }.ConnectionString);
-        await connection.Open(ct);
+        await using var connection = await OpenAsync(ct);
         var decoder = new PgOutputDecoder(); // relation cache is per session
         var payload = new MemoryStream();
         _connection = connection;

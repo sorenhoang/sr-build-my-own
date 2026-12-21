@@ -5,20 +5,21 @@ using EsCdc.Infrastructure.Postgres;
 namespace EsCdc.Presentation.Workers;
 
 // The CDC side of the app, running next to the API in the same process:
-//   1. create the index and the replication slot,
-//   2. copy every existing row (initial snapshot),
+//   1. create the index,
+//   2. on the first start only: create the replication slot and copy every existing row under the
+//      snapshot the slot exports (the initial load),
 //   3. stream changes from the slot forever (StreamChanges: apply to ES, then confirm the LSN).
 //
-// Slot before snapshot is what makes the hand-over safe: from the moment the slot exists, Postgres
-// keeps every change for us, so a row written while the snapshot runs is replayed by the stream.
-// Some changes then get applied twice (once via the snapshot, once replayed); applying them again
-// in commit order still ends at the latest state, because every write is an idempotent upsert.
-// M6 removes the overlap by reading the snapshot exactly at the slot's starting point.
+// M6: the snapshot and the stream meet at one exact point, the slot's consistent point. The
+// snapshot sees every transaction committed before it, the slot streams every one after it, so
+// no row is missed and none is applied twice. (Before M6 the slot came first and the snapshot
+// read "now", so changes made during the snapshot were applied twice; harmless with idempotent
+// upserts, but wasted work and a window where ES could briefly show an older version.)
 //
 // Every dependency is a singleton, like the worker itself, so no DI scope is needed.
 public sealed class CdcWorker(
     ElasticsearchIndex index,
-    ISnapshotReader reader,
+    Func<string, ISnapshotReader> snapshotAt,
     PgOutputChangeStream stream,
     ISearchIndex sink,
     ILogger<CdcWorker> logger,
@@ -31,19 +32,35 @@ public sealed class CdcWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // ponytail: the snapshot reruns on every start. Harmless (same _ids, then the stream
-        // replays anything newer), just wasted work on a big table; M6 runs it only for a new slot.
-        await WithRetryAsync("Snapshot", async ct =>
-        {
-            await index.EnsureCreatedAsync(ct);
-            await stream.EnsureSlotAsync(ct);
-            var rows = await new RunSnapshot(reader, sink).RunAsync(ct);
-            logger.LogInformation("Snapshot indexed {Rows} rows into {Index}", rows, index.Name);
-        }, stoppingToken);
+        await WithRetryAsync("Initial load", InitialLoadAsync, stoppingToken);
 
         logger.LogInformation("Streaming changes from slot {Slot}", stream.SlotName);
         // A failed transaction isn't confirmed, so the retry starts again from it.
         await WithRetryAsync("Change stream", ct => new StreamChanges(stream, sink).RunAsync(ct), stoppingToken);
+    }
+
+    // The slot alone can't say whether the load finished: it exists from the moment the load
+    // starts. So the index carries a marker, written after the last batch. Slot + marker: resume.
+    // Anything else (first start, load cut short, index deleted, slot dropped): load again from a
+    // fresh slot, since an exported snapshot can only be had while creating one.
+    // ponytail: a reload upserts but never deletes, so documents of rows deleted while there was
+    // no slot stay behind; load into a new index and swap an alias if that matters.
+    private async Task InitialLoadAsync(CancellationToken ct)
+    {
+        await index.EnsureCreatedAsync(ct);
+        if (await stream.SlotExistsAsync(ct) && await index.HasSnapshotAsync(stream.SlotName, ct))
+        {
+            logger.LogInformation("Slot {Slot} already loaded into {Index}, resuming", stream.SlotName, index.Name);
+            return;
+        }
+
+        await stream.CreateSlotAsync(async (snapshot, consistentPoint, ct) =>
+        {
+            var rows = await new RunSnapshot(snapshotAt(snapshot), sink).RunAsync(ct);
+            await index.MarkSnapshotAsync(stream.SlotName, consistentPoint, ct);
+            logger.LogInformation("Snapshot {Snapshot} indexed {Rows} rows into {Index}, streaming from {Lsn}",
+                snapshot, rows, index.Name, consistentPoint);
+        }, ct);
     }
 
     private async Task WithRetryAsync(string step, Func<CancellationToken, Task> action, CancellationToken stoppingToken)

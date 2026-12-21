@@ -91,3 +91,13 @@ acknowledged the write — so flush = apply = the last applied COMMIT LSN, and t
 replays the transaction (tested end to end); confirm-then-apply would be at-most-once and lose it.
 Testing it end to end needs care: a write made while the snapshot is still running reaches the
 sink through the snapshot, not the stream, and quietly hides the bug under test.
+
+**M6 — consistent initial load.** `CREATE_REPLICATION_SLOT … EXPORT_SNAPSHOT` returns a snapshot
+name next to the slot's consistent point. A second session imports it (`BEGIN ISOLATION LEVEL
+REPEATABLE READ; SET TRANSACTION SNAPSHOT '…'`) and sees the database exactly as of that point —
+MVCC makes this cheap, nothing is locked or copied — while the slot streams exactly what committed
+after it: no gap, no overlap. The catch is lifetime: the snapshot is importable only while the
+creating replication connection stays open and idle, so the load runs *inside* slot creation. And
+"the slot exists" no longer means "the load finished" (the slot exists from the moment the load
+starts), so completion needs its own marker, written after the last batch; without it a load cut
+short is never redone (found by a test that stops the worker mid-load).

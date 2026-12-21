@@ -27,7 +27,7 @@ public class DependencyInjectionTests
         Assert.IsType<PostgresProductRepository>(provider.GetRequiredService<IProductRepository>());
         Assert.IsType<ElasticsearchProductSearch>(provider.GetRequiredService<IProductSearch>());
         Assert.IsType<ElasticsearchSearchIndex>(provider.GetRequiredService<ISearchIndex>());
-        Assert.IsType<PostgresSnapshotReader>(provider.GetRequiredService<ISnapshotReader>());
+        Assert.IsType<PostgresSnapshotReader>(provider.GetRequiredService<Func<string, ISnapshotReader>>()("00000003-00000002-1"));
         Assert.Same(provider.GetRequiredService<PgOutputChangeStream>(), provider.GetRequiredService<IChangeStream>());
         Assert.Equal("cdc_dotnet", provider.GetRequiredService<PgOutputChangeStream>().SlotName);
     }

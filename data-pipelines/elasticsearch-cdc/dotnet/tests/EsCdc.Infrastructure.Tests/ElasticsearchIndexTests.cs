@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using EsCdc.Domain.Changes;
 using EsCdc.Infrastructure.Elasticsearch;
 
 namespace EsCdc.Infrastructure.Tests;
@@ -76,5 +77,25 @@ public sealed class ElasticsearchIndexTests : IAsyncLifetime
         return doc.RootElement.GetProperty("tokens").EnumerateArray()
             .Select(t => t.GetProperty("token").GetString()!)
             .ToList();
+    }
+
+    // M6: the index remembers which slot its initial load belongs to, so a restart can tell
+    // "loaded, just resume the slot" from "slot exists but the load never finished".
+    [Fact]
+    public async Task Snapshot_marker_records_which_slot_was_loaded()
+    {
+        await Index.EnsureCreatedAsync(Ct);
+        Assert.False(await Index.HasSnapshotAsync("slot_a", Ct));
+
+        await Index.MarkSnapshotAsync("slot_a", new Lsn(0x16B3748), Ct);
+
+        Assert.True(await Index.HasSnapshotAsync("slot_a", Ct));
+        Assert.False(await Index.HasSnapshotAsync("slot_b", Ct));
+    }
+
+    [Fact]
+    public async Task A_missing_index_has_no_snapshot()
+    {
+        Assert.False(await Index.HasSnapshotAsync("slot_a", Ct));
     }
 }

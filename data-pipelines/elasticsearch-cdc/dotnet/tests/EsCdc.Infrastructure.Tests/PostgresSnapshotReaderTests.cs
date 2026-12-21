@@ -1,3 +1,4 @@
+using System.Data;
 using EsCdc.Domain.Changes;
 using EsCdc.Infrastructure.Postgres;
 using Npgsql;
@@ -15,10 +16,10 @@ public sealed class PostgresSnapshotReaderTests : IAsyncLifetime
     public Task InitializeAsync() => Task.CompletedTask;
     public async Task DisposeAsync() => await _dataSource.DisposeAsync();
 
-    private async Task<List<RowInserted>> ReadAll()
+    private async Task<List<RowInserted>> ReadAll(string? snapshot = null)
     {
         var rows = new List<RowInserted>();
-        await foreach (var row in new PostgresSnapshotReader(_dataSource).ReadAsync(Ct))
+        await foreach (var row in new PostgresSnapshotReader(_dataSource, snapshot).ReadAsync(Ct))
             rows.Add(row);
         return rows;
     }
@@ -73,6 +74,38 @@ public sealed class PostgresSnapshotReaderTests : IAsyncLifetime
 
             // DBNull would serialize to {} and be rejected by the index's mapping.
             Assert.Null(row["description"]);
+        }
+        finally
+        {
+            await using var delete = _dataSource.CreateCommand("delete from products where id = $1");
+            delete.Parameters.Add(new NpgsqlParameter { Value = id });
+            await delete.ExecuteNonQueryAsync();
+        }
+    }
+
+    // M6: an exported snapshot (here from pg_export_snapshot; in the worker from the slot) fixes
+    // the point in time the reader sees, whatever commits afterwards.
+    [Fact]
+    public async Task Reading_under_an_exported_snapshot_sees_the_table_as_it_was_then()
+    {
+        // The snapshot stays importable only while the exporting transaction is open.
+        await using var holder = await _dataSource.OpenConnectionAsync();
+        await using var tx = await holder.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        await using var export = new NpgsqlCommand("select pg_export_snapshot()", holder, tx);
+        var snapshot = (string)(await export.ExecuteScalarAsync())!;
+
+        var id = Guid.CreateVersion7();
+        await using (var insert = _dataSource.CreateCommand(
+                         "insert into products (id, name, category, price) values ($1, 'After Export', 'test', 1)"))
+        {
+            insert.Parameters.Add(new NpgsqlParameter { Value = id });
+            await insert.ExecuteNonQueryAsync();
+        }
+
+        try
+        {
+            Assert.DoesNotContain(id.ToString(), (await ReadAll(snapshot)).Select(r => r.Key));
+            Assert.Contains(id.ToString(), (await ReadAll()).Select(r => r.Key));
         }
         finally
         {

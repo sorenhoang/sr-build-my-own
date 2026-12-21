@@ -31,7 +31,9 @@ public static class DependencyInjection
         HttpClient Es(IServiceProvider sp) => sp.GetRequiredKeyedService<HttpClient>(ElasticsearchClient);
 
         services.AddSingleton<IProductRepository, PostgresProductRepository>();
-        services.AddSingleton<ISnapshotReader, PostgresSnapshotReader>();
+        // A reader per snapshot name: the name only exists once the worker has created the slot.
+        services.AddSingleton<Func<string, ISnapshotReader>>(sp =>
+            snapshot => new PostgresSnapshotReader(sp.GetRequiredService<NpgsqlDataSource>(), snapshot));
         // One instance behind both types: the worker needs the concrete one for EnsureSlotAsync.
         // M3: streaming replication + pgoutput (PostgresPollingChangeStream is the M2 version).
         services.AddSingleton(sp => new PgOutputChangeStream(

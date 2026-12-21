@@ -6,8 +6,8 @@ namespace EsCdc.Application.Cdc;
 // Batching trades memory and request size against round trips; 500 is a common starting point for
 // small documents. Rows are streamed, so the whole table is never held in memory.
 //
-// Not yet consistent with the live stream: rows changed while the snapshot runs can be missed or
-// applied out of order. M6 fixes that by reading under the replication slot's exported snapshot.
+// Consistency with the live stream is the reader's job (M6: it reads under the snapshot the
+// replication slot exported), so this class only batches.
 public sealed class RunSnapshot
 {
     public const int DefaultBatchSize = 500;

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using EsCdc.Domain.Changes;
 
 namespace EsCdc.Infrastructure.Elasticsearch;
 
@@ -76,6 +78,37 @@ public sealed class ElasticsearchIndex(HttpClient http, string name)
             return;
 
         throw new HttpRequestException($"Creating index '{name}' failed ({(int)response.StatusCode}): {body}");
+    }
+
+    // M6: "the initial load into this index finished, for this slot", kept in the mapping's _meta
+    // (free-form, allowed even with dynamic: strict). Living in the index means that deleting the
+    // index also forgets the load, so the next start loads again. The LSN is for humans.
+    // Written only after the last snapshot batch, so a load cut short (crash, stop, ES down) leaves
+    // no marker and is redone from a fresh slot.
+    public async Task MarkSnapshotAsync(string slot, Lsn consistentPoint, CancellationToken ct)
+    {
+        var meta = new JsonObject
+        {
+            ["_meta"] = new JsonObject
+            {
+                ["cdc_snapshot"] = new JsonObject { ["slot"] = slot, ["lsn"] = consistentPoint.ToString() },
+            },
+        };
+        using var response = await http.PutAsync(
+            $"{name}/_mapping", new StringContent(meta.ToJsonString(), Encoding.UTF8, "application/json"), ct);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException(
+                $"Marking the snapshot of '{name}' failed ({(int)response.StatusCode}): {await response.Content.ReadAsStringAsync(ct)}");
+    }
+
+    public async Task<bool> HasSnapshotAsync(string slot, CancellationToken ct)
+    {
+        using var response = await http.GetAsync($"{name}/_mapping", ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return false;
+        response.EnsureSuccessStatusCode();
+
+        var mapping = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct));
+        return (string?)mapping?[name]?["mappings"]?["_meta"]?["cdc_snapshot"]?["slot"] == slot;
     }
 
     private static string? ErrorType(string body)

@@ -79,6 +79,10 @@ dotnet run --project src/EsCdc.Presentation    # http://localhost:8080/health
 
 Config (env vars, per shared spec): `PG_DSN`, `ES_URL`, `CDC_SLOT` (default `cdc_dotnet`), `CDC_PUBLICATION`.
 
+The initial load runs once per slot; later starts resume the slot. To load again from scratch,
+delete the index (`curl -X DELETE localhost:9200/dotnet-products`) and restart: the missing
+completion marker makes the worker recreate the slot and snapshot again.
+
 ## Test
 
 ```sh
@@ -131,7 +135,10 @@ payloads, each a stream that must be read before the next message. `SetReplicati
 only records progress: it's sent with the next periodic status update (10s) and *not* on dispose,
 so `SendStatusUpdate` right after is what makes a confirm stick (a mutation test caught this).
 `NpgsqlDataSource.ConnectionString` omits the password, so the replication connection gets the raw
-string.
+string. `CreatePgOutputReplicationSlot(…, LogicalSlotSnapshotInitMode.Export)` returns the snapshot
+name and consistent point (M6); `DropReplicationSlot(…, wait: true)` waits for a closing session to
+let go of the slot instead of failing. Npgsql's `BeginTransactionAsync` sends `BEGIN` lazily with
+the next command, so `SET TRANSACTION SNAPSHOT` is still the transaction's first statement.
 
 **Hosting.** An exception escaping `BackgroundService.ExecuteAsync` stops the whole host (.NET 6+
 default), so the worker retries; `Task.Delay(…, stoppingToken)` makes shutdown end the wait.
@@ -142,4 +149,6 @@ two ids from the same millisecond have no defined order (a flaky test found it).
 **Testing pipelines.** Mutation checks (break the code on purpose, expect a red test) found three
 tests that passed for the wrong reason: a snapshot-gap test that never hit the gap, `operator: and`
 on infix search not pinned, and crash tests that reached the sink through the snapshot instead of
-the stream.
+the stream. In M6 the same habit confirmed the snapshot-completion marker is load-bearing: resuming
+whenever the slot exists, or writing the marker before the load, both turn a stop mid-load into a
+half-empty index.

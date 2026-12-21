@@ -229,6 +229,45 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Slot_exists_reports_the_server_state()
+    {
+        Assert.True(await Stream().SlotExistsAsync(CancellationToken.None));
+        Assert.False(await Stream($"cdc_test_{Guid.NewGuid():N}").SlotExistsAsync(CancellationToken.None));
+    }
+
+    // M6: the slot's exported snapshot and the slot's stream meet exactly. A row committed before
+    // the slot is in the snapshot and not in the stream; one committed after is the reverse.
+    [Fact]
+    public async Task A_new_slot_exports_a_snapshot_that_lines_up_with_the_stream()
+    {
+        var before = await Insert("Before Slot");
+        var after = Guid.Empty;
+        var snapshot = new List<string>();
+        var stream = Stream();
+
+        // Replaces the slot InitializeAsync created.
+        await stream.CreateSlotAsync(async (name, consistentPoint, ct) =>
+        {
+            Assert.True(consistentPoint > Lsn.Zero);
+            after = await Insert("After Slot");
+            await foreach (var row in new PostgresSnapshotReader(_dataSource, name).ReadAsync(ct))
+                snapshot.Add(row.Key);
+        }, CancellationToken.None);
+
+        Assert.Contains(before.ToString(), snapshot);
+        Assert.DoesNotContain(after.ToString(), snapshot);
+
+        var streamed = new List<Transaction>();
+        using var cts = new CancellationTokenSource(Timeout);
+        await foreach (var transaction in stream.ReadAsync(cts.Token))
+        {
+            streamed.Add(transaction);
+            if (Touches(transaction, after)) break;
+        }
+        Assert.DoesNotContain(streamed, t => Touches(t, before));
+    }
+
+    [Fact]
     public async Task Confirm_outside_a_session_is_an_error()
     {
         await Assert.ThrowsAsync<InvalidOperationException>(
