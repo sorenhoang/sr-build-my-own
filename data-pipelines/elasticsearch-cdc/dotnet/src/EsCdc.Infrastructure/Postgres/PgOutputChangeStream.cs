@@ -29,6 +29,10 @@ public sealed class PgOutputChangeStream(
     // The connection of the running ReadAsync: ConfirmAsync reports progress over it.
     private LogicalReplicationConnection? _connection;
     private Lsn _lastConfirmed;
+    private Lsn _handedOut; // commit LSN of the last transaction yielded to the consumer
+
+    // How often an idle session checks whether the slot can move past WAL it had nothing to send for.
+    private static readonly TimeSpan IdleConfirmInterval = TimeSpan.FromSeconds(1);
 
     public string SlotName => slotName;
 
@@ -106,8 +110,15 @@ public sealed class PgOutputChangeStream(
                 new PgOutputReplicationSlot(slotName), ct, walLocation: null,
                 options: [new("proto_version", "1"), new("publication_names", publication)]);
 
-            await foreach (var message in messages)
+            await using var reader = messages.GetAsyncEnumerator(ct);
+            while (true)
             {
+                var next = reader.MoveNextAsync().AsTask();
+                while (await Task.WhenAny(next, Task.Delay(IdleConfirmInterval)) != next)
+                    await ConfirmIdleAsync(connection);
+                if (!await next) break;
+                var message = reader.Current;
+
                 // The payload is a stream over the socket and must be read before the next message.
                 payload.SetLength(0);
                 await message.Data.CopyToAsync(payload, ct);
@@ -117,6 +128,7 @@ public sealed class PgOutputChangeStream(
                 // The consumer either asks for the next transaction (leaving = false) or leaves the
                 // loop, which disposes us right here, before Npgsql's own clean-up.
                 var leaving = true;
+                _handedOut = transaction.CommitLsn;
                 try
                 {
                     yield return transaction;
@@ -137,8 +149,6 @@ public sealed class PgOutputChangeStream(
     // Standby status update: "flushed up to here". Postgres then moves the slot's
     // confirmed_flush_lsn and may recycle the WAL before it. Sent right away, not on Npgsql's next
     // periodic update (10s), so a restart re-sends as little as possible.
-    // ponytail: when only unpublished tables change, nothing is confirmed and the slot lags (and
-    // retains WAL) until the next products change; /cdc/status shows it (ReplicationSlots.StatusAsync).
     public async Task ConfirmAsync(Lsn lsn, CancellationToken ct)
     {
         var connection = _connection
@@ -146,6 +156,22 @@ public sealed class PgOutputChangeStream(
         connection.SetReplicationStatus(new NpgsqlLogSequenceNumber(lsn.Value));
         await connection.SendStatusUpdate(ct);
         _lastConfirmed = lsn;
+    }
+
+    // Writes to unpublished tables produce WAL but no transactions, so ConfirmAsync never runs and
+    // the slot would lag (and keep that WAL) until the next published change. The walsender's
+    // keepalives carry how far it has read, and Npgsql records that as LastReceivedLsn; once every
+    // transaction handed out is confirmed, that position is safe to confirm too:
+    // - a published transaction that committed before it was sent before that keepalive, so it was
+    //   handed out (and, by the check below, confirmed) already;
+    // - XLogData positions are never past their transaction's commit, so a transaction still
+    //   arriving keeps LastReceivedLsn before its commit, and confirming that never skips it.
+    // pg_recvlogical does the same.
+    private async Task ConfirmIdleAsync(LogicalReplicationConnection connection)
+    {
+        var received = new Lsn((ulong)connection.LastReceivedLsn);
+        if (_lastConfirmed < _handedOut || received <= _lastConfirmed) return;
+        await ConfirmAsync(received, CancellationToken.None);
     }
 
     // M8, graceful shutdown: Npgsql ends a session with a cancel request over a separate

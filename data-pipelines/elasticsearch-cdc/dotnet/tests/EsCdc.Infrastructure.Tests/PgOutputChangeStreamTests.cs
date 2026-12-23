@@ -193,6 +193,70 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
         Assert.Null(await Stream($"cdc_test_{Guid.NewGuid():N}").StatusAsync(CancellationToken.None));
     }
 
+    // WAL that pgoutput never sends (here a logical message; in real life writes to unpublished
+    // tables) would otherwise hold the slot back until the next published change.
+    private async Task<Lsn> WriteUnpublishedWal()
+    {
+        await Sql("select pg_logical_emit_message(false, 'cdc-test', 'not published', flush => true)");
+        return Lsn.Parse((await Scalar<string>("select pg_current_wal_lsn()::text"))!);
+    }
+
+    // Reads (and confirms, like StreamChanges) in the background until cancelled.
+    private async Task Drain(PgOutputChangeStream stream, CancellationToken ct)
+    {
+        for (var i = 0; i < 50 && await SlotActive(_slot); i++) await Task.Delay(100);
+        try
+        {
+            await foreach (var t in stream.ReadAsync(ct)) await stream.ConfirmAsync(t.CommitLsn, ct);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task<bool> Eventually(Func<Task<bool>> condition)
+    {
+        for (var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8); DateTime.UtcNow < deadline; await Task.Delay(100))
+            if (await condition()) return true;
+        return false;
+    }
+
+    [Fact]
+    public async Task An_idle_session_moves_the_slot_past_wal_it_has_nothing_to_send_for()
+    {
+        using var cts = new CancellationTokenSource(Timeout);
+        var reading = Drain(Stream(), cts.Token);
+        await Task.Delay(500);
+        var written = await WriteUnpublishedWal();
+
+        Assert.True(await Eventually(async () => await ConfirmedLsn() >= written));
+        await cts.CancelAsync();
+        await reading;
+    }
+
+    [Fact]
+    public async Task An_idle_session_never_moves_past_a_transaction_that_is_not_confirmed()
+    {
+        var id = await Insert();
+        using (var cts = new CancellationTokenSource(Timeout))
+        {
+            var handedOut = false;
+            try
+            {
+                // The consumer got the transaction but never confirmed it (still applying, or failing).
+                await foreach (var t in Stream().ReadAsync(cts.Token))
+                {
+                    if (!Touches(t, id) || handedOut) continue;
+                    handedOut = true;
+                    await WriteUnpublishedWal();
+                    cts.CancelAfter(TimeSpan.FromSeconds(3)); // idle long enough for keepalives
+                }
+            }
+            catch (OperationCanceledException) { }
+            Assert.True(handedOut);
+        }
+
+        Assert.Single(await ReadUntil(Stream(), id)); // a restart still gets it
+    }
+
     [Fact]
     public async Task Confirmed_transactions_are_not_delivered_again_but_unconfirmed_ones_are()
     {

@@ -12,7 +12,10 @@
       <h1>elasticsearch-cdc</h1>
       <p class="subtitle">Write to Postgres on the left, watch it reach Elasticsearch on the right.</p>
     </div>
-    <div id="backend-status" class="status status-unknown" role="status">Checking backend…</div>
+    <div class="statuses">
+      <div id="cdc-status" class="status status-unknown" role="status" hidden></div>
+      <div id="backend-status" class="status status-unknown" role="status">Checking backend…</div>
+    </div>
   </header>
 
   <main>

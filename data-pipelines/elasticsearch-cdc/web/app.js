@@ -7,6 +7,7 @@ const $ = (selector) => document.querySelector(selector);
 
 const els = {
   status: $("#backend-status"),
+  cdc: $("#cdc-status"),
   form: $("#product-form"),
   saveButton: $("#save-button"),
   cancelEdit: $("#cancel-edit"),
@@ -80,6 +81,29 @@ async function checkHealth() {
   } catch {
     els.status.className = "status status-bad";
     els.status.textContent = `No backend on ${apiBaseUrl}`;
+    els.cdc.hidden = true;
+    return;
+  }
+  checkCdc();
+}
+
+const formatBytes = (n) =>
+  n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`;
+
+// GET /cdc/status: how far the slot is behind. Red when nothing streams or something was rejected.
+async function checkCdc() {
+  els.cdc.hidden = false;
+  try {
+    const s = await api("GET", "/cdc/status");
+    const bad = !s.active || s.deadLetters > 0;
+    els.cdc.className = `status ${bad ? "status-bad" : s.lagBytes > 0 ? "status-unknown" : "status-ok"}`;
+    els.cdc.textContent = `${s.active ? "streaming" : "not streaming"} · lag ${formatBytes(s.lagBytes)}` +
+      (s.deadLetters > 0 ? ` · ${s.deadLetters} dead letters` : "");
+    els.cdc.title = `slot ${s.slot} · confirmed ${s.confirmedLsn} · WAL ${s.walLsn} · retained ${formatBytes(s.retainedWalBytes)}`;
+  } catch (error) {
+    els.cdc.className = "status status-bad";
+    els.cdc.textContent = error.message;
+    els.cdc.title = "";
   }
 }
 
@@ -318,5 +342,5 @@ els.live.addEventListener("change", () => {
 });
 
 checkHealth();
-setInterval(checkHealth, 5000);
+setInterval(checkHealth, 2000);
 loadProducts();

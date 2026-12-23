@@ -157,6 +157,15 @@ set after it: if the consumer asks for the next item the flag is set; if it brea
 `DisposeAsync` runs the `finally` with the flag unset, and `await` is allowed there. That's how
 the change stream waits for its last confirm before Npgsql's own clean-up runs (M8).
 
+**Npgsql does track keepalives**, contrary to an earlier note here: a keepalive's WAL position
+lands in `LastReceivedLsn` (a probe showed it move right after writes to an unpublished table),
+even though the raw API never yields keepalives. The change stream doesn't `await foreach` the
+messages: it races `MoveNextAsync()` against a 1s `Task.Delay`, and each time the delay wins with
+every handed-out transaction confirmed, it confirms `LastReceivedLsn`. `SendStatusUpdate` while a
+read is pending is fine; Npgsql's own periodic feedback does the same. Test gotcha: a
+non-transactional `pg_logical_emit_message` isn't flushed on its own, so `pg_current_wal_lsn()`
+doesn't move until something else flushes; `flush => true` (PG 17+) fixes that.
+
 **Hosting.** An exception escaping `BackgroundService.ExecuteAsync` stops the whole host (.NET 6+
 default), so the worker retries; `Task.Delay(…, stoppingToken)` makes shutdown end the wait.
 Minimal API vs controllers: controllers were chosen; `[ApiController]`'s ProblemDetails 400 had to

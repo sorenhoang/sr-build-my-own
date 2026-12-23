@@ -138,7 +138,7 @@ Elasticsearch, never from the worker's memory, so it's right even when the worke
 | `active` | a session is streaming from the slot right now |
 | `confirmedLsn` | last position confirmed after its changes reached Elasticsearch |
 | `walLsn` | the server's current WAL position |
-| `lagBytes` | `walLsn - confirmedLsn`: WAL written since the last confirm. Writes to tables outside the publication also count, so it can stay above 0 while idle |
+| `lagBytes` | `walLsn - confirmedLsn`: WAL written since the last confirm. Writes to tables outside the publication count too, until the idle session confirms the walsender's keepalive position (within seconds), so an idle pipeline settles near 0 (Postgres keeps writing small background records) |
 | `retainedWalBytes` | WAL the server keeps on disk for this slot (from its `restart_lsn`) |
 | `deadLetters` | changes Elasticsearch rejected as malformed, kept in the `{prefix}dead-letter` index |
 

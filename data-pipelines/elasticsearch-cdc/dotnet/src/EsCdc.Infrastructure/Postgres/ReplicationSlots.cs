@@ -39,10 +39,8 @@ public static class ReplicationSlots
     }
 
     // M8: how far behind the slot is, in bytes of WAL. Null when the slot doesn't exist (yet).
-    // ponytail: pgoutput skips transactions that touch no published table, so writes to other
-    // tables grow LagBytes with nothing to apply until the next published change is confirmed.
-    // Confirming the keepalive's WAL position while idle would fix that; Npgsql's raw
-    // replication API doesn't surface keepalives.
+    // Writes to unpublished tables count too, until the idle session confirms past them
+    // (PgOutputChangeStream.ConfirmIdleAsync).
     public static async Task<SlotStatus?> StatusAsync(NpgsqlDataSource dataSource, string slotName, CancellationToken ct)
     {
         await using var cmd = dataSource.CreateCommand("""

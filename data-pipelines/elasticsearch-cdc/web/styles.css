@@ -30,6 +30,7 @@ main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 2
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; }
 
+.statuses { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .status { padding: 6px 12px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
 .status-ok { background: var(--word); color: var(--word-text); }
 .status-bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }

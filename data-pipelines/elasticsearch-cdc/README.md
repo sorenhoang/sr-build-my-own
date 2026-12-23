@@ -43,7 +43,8 @@ exactly-where-did-I-stop checkpointing, and the snapshot-vs-stream consistency p
 - Failures (M8): a write Elasticsearch may accept later (429, 5xx, unreachable) is retried with backoff,
   forever. A change it rejects as malformed (other 4xx) goes to the `{prefix}dead-letter` index with
   the error and the row, and the pipeline moves on.
-- Lag (M8): `GET /cdc/status` (see [api-spec.md](api-spec.md)). Stopping the app finishes and confirms
+- Lag (M8): `GET /cdc/status` (see [api-spec.md](api-spec.md)), also shown in the test UI's header.
+  While idle, the backend confirms the walsender's keepalive position, so lag settles near 0. Stopping the app finishes and confirms
   the transaction in hand instead of abandoning it.
 
 ## Milestones (simple → advanced)
@@ -148,7 +149,13 @@ The transaction is then delivered again next session: exactly the case at-least-
 - *Lag has two meanings.* `confirmed_flush_lsn` behind the WAL head is work not yet in Elasticsearch;
   `restart_lsn` behind it is WAL the server keeps on disk for the slot. With a publication on some
   tables only, writes elsewhere grow the first while there is nothing to do: pgoutput skips those
-  transactions entirely, so nothing gets confirmed until the next published change.
+  transactions entirely, so nothing would get confirmed until the next published change. The
+  walsender's keepalives still say how far it has read, and once every transaction handed out is
+  confirmed, confirming that position is safe (a published commit before it was already sent, and
+  a transaction still arriving never reports a position past its own commit). So an idle session
+  confirms it every second, and an idle pipeline settles near `lagBytes` 0 (Postgres keeps writing a few bytes of background records). A test that writes WAL
+  pgoutput never sends (`pg_logical_emit_message`) checks it, and another one that a transaction
+  handed out but not confirmed still comes back after a restart.
 - *Graceful stop.* Stopping should finish the transaction in hand, not cancel it. The trap in .NET:
   Npgsql aborts the replication session the moment the read's cancellation token fires, even while
   the consumer is busy elsewhere, so the confirm after the write goes nowhere and the next start
