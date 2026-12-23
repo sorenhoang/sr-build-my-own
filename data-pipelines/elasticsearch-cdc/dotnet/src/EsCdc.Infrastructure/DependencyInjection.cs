@@ -40,7 +40,8 @@ public static class DependencyInjection
             sp.GetRequiredService<NpgsqlDataSource>(), pgDsn, slotName, publication));
         services.AddSingleton<IChangeStream>(sp => sp.GetRequiredService<PgOutputChangeStream>());
         services.AddSingleton<IProductSearch>(sp => new ElasticsearchProductSearch(Es(sp), productsIndex));
-        services.AddSingleton<ISearchIndex>(sp => new ElasticsearchSearchIndex(Es(sp), indexPrefix));
+        services.AddSingleton(sp => new ElasticsearchSearchIndex(Es(sp), indexPrefix));
+        services.AddSingleton<ISearchIndex>(sp => sp.GetRequiredService<ElasticsearchSearchIndex>());
         services.AddSingleton(sp => new ElasticsearchIndex(Es(sp), productsIndex));
         return services;
     }

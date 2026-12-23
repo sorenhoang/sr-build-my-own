@@ -28,12 +28,15 @@ public sealed class PgOutputChangeStream(
 
     // The connection of the running ReadAsync: ConfirmAsync reports progress over it.
     private LogicalReplicationConnection? _connection;
+    private Lsn _lastConfirmed;
 
     public string SlotName => slotName;
 
     public Task EnsureSlotAsync(CancellationToken ct) => ReplicationSlots.EnsureAsync(dataSource, slotName, Plugin, ct);
 
     public Task<bool> SlotExistsAsync(CancellationToken ct) => ReplicationSlots.ExistsAsync(dataSource, slotName, Plugin, ct);
+
+    public Task<SlotStatus?> StatusAsync(CancellationToken ct) => ReplicationSlots.StatusAsync(dataSource, slotName, ct);
 
     // M6: (re)creates the slot over the replication protocol with EXPORT_SNAPSHOT and runs
     // initialLoad(snapshotName, consistentPoint) while that snapshot is still valid.
@@ -108,8 +111,21 @@ public sealed class PgOutputChangeStream(
                 // The payload is a stream over the socket and must be read before the next message.
                 payload.SetLength(0);
                 await message.Data.CopyToAsync(payload, ct);
-                if (decoder.Decode(payload.GetBuffer().AsSpan(0, (int)payload.Length)) is { } transaction)
+                if (decoder.Decode(payload.GetBuffer().AsSpan(0, (int)payload.Length)) is not { } transaction)
+                    continue;
+
+                // The consumer either asks for the next transaction (leaving = false) or leaves the
+                // loop, which disposes us right here, before Npgsql's own clean-up.
+                var leaving = true;
+                try
+                {
                     yield return transaction;
+                    leaving = false;
+                }
+                finally
+                {
+                    if (leaving) await SettleAsync();
+                }
             }
         }
         finally
@@ -122,12 +138,31 @@ public sealed class PgOutputChangeStream(
     // confirmed_flush_lsn and may recycle the WAL before it. Sent right away, not on Npgsql's next
     // periodic update (10s), so a restart re-sends as little as possible.
     // ponytail: when only unpublished tables change, nothing is confirmed and the slot lags (and
-    // retains WAL) until the next products change; M8 adds lag metrics and keepalive-based advancing.
+    // retains WAL) until the next products change; /cdc/status shows it (ReplicationSlots.StatusAsync).
     public async Task ConfirmAsync(Lsn lsn, CancellationToken ct)
     {
         var connection = _connection
             ?? throw new InvalidOperationException("ConfirmAsync must be called while ReadAsync is running");
         connection.SetReplicationStatus(new NpgsqlLogSequenceNumber(lsn.Value));
         await connection.SendStatusUpdate(ct);
+        _lastConfirmed = lsn;
+    }
+
+    // M8, graceful shutdown: Npgsql ends a session with a cancel request over a separate
+    // connection. It can reach the walsender before the last status update still in the
+    // replication socket, and the server then drops that confirm, so the next start replays a
+    // transaction that was already applied. Waiting until the slot shows the confirm closes that
+    // window. Bounded: a session that is going away anyway shouldn't hang shutdown.
+    // Defensive: the race was seen in M7 (2 of 7 runs) but didn't reproduce in ~90 tries during
+    // M8, so no test fails without this; the cost is one query per session end.
+    private async Task SettleAsync()
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (_lastConfirmed > Lsn.Zero && DateTime.UtcNow < deadline)
+        {
+            var status = await StatusAsync(CancellationToken.None);
+            if (status is null || status.ConfirmedLsn >= _lastConfirmed) return;
+            await Task.Delay(20);
+        }
     }
 }

@@ -84,6 +84,9 @@ delete the index (`curl -X DELETE localhost:9200/dotnet-products`) and restart: 
 completion marker makes the worker recreate the slot and snapshot again. That is also how an
 existing index picks up a mapping change (M7 switched `dynamic` from `strict` to `false`).
 
+`curl localhost:8080/cdc/status` shows the slot's lag and the dead-letter count (M8). Rejected
+changes are in `dotnet-dead-letter`: `curl 'localhost:9200/dotnet-dead-letter/_search?pretty'`.
+
 ## Test
 
 ```sh
@@ -143,7 +146,16 @@ the next command, so `SET TRANSACTION SNAPSHOT` is still the transaction's first
 out of the replication enumeration makes Npgsql send a cancel request ("canceling statement due to
 user request" in the Postgres log), which can overtake the last `SendStatusUpdate` still in the
 socket: a test reading `confirmed_flush_lsn` after the session closed was flaky until it waited for
-the confirm while the session was still open (M7; a clean hand-off on shutdown belongs to M8).
+the confirm while the session was still open (M7). M8 moved that wait into the stream itself.
+Npgsql also aborts the session as soon as the token passed to `StartLogicalReplication` is
+cancelled, not only at the next read: cancelling it while a transaction was being written to
+Elasticsearch made the following confirm vanish, so shutdown cancels that token only between
+transactions.
+
+**Async iterators know when the consumer leaves.** `yield return` inside `try/finally` with a flag
+set after it: if the consumer asks for the next item the flag is set; if it breaks out (or throws),
+`DisposeAsync` runs the `finally` with the flag unset, and `await` is allowed there. That's how
+the change stream waits for its last confirm before Npgsql's own clean-up runs (M8).
 
 **Hosting.** An exception escaping `BackgroundService.ExecuteAsync` stops the whole host (.NET 6+
 default), so the worker retries; `Task.Delay(…, stoppingToken)` makes shutdown end the wait.

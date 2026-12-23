@@ -1,3 +1,4 @@
+using EsCdc.Domain.Changes;
 using Npgsql;
 
 namespace EsCdc.Infrastructure.Postgres;
@@ -36,4 +37,26 @@ public static class ReplicationSlots
         }
         return existing is not null;
     }
+
+    // M8: how far behind the slot is, in bytes of WAL. Null when the slot doesn't exist (yet).
+    // ponytail: pgoutput skips transactions that touch no published table, so writes to other
+    // tables grow LagBytes with nothing to apply until the next published change is confirmed.
+    // Confirming the keepalive's WAL position while idle would fix that; Npgsql's raw
+    // replication API doesn't surface keepalives.
+    public static async Task<SlotStatus?> StatusAsync(NpgsqlDataSource dataSource, string slotName, CancellationToken ct)
+    {
+        await using var cmd = dataSource.CreateCommand("""
+            select active, confirmed_flush_lsn::text, pg_current_wal_lsn()::text,
+                   pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)::bigint,
+                   pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint
+            from pg_replication_slots where slot_name = $1
+            """);
+        cmd.Parameters.Add(new NpgsqlParameter { Value = slotName });
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        return new SlotStatus(slotName, reader.GetBoolean(0), Lsn.Parse(reader.GetString(1)),
+            Lsn.Parse(reader.GetString(2)), reader.GetInt64(3), reader.GetInt64(4));
+    }
 }
+
+public sealed record SlotStatus(string Slot, bool Active, Lsn ConfirmedLsn, Lsn WalLsn, long LagBytes, long RetainedWalBytes);

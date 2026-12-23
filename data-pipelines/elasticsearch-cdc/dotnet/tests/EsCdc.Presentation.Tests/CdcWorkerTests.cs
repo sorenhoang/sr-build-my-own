@@ -194,7 +194,7 @@ public sealed class CdcWorkerTests : IAsyncLifetime
 
         await Sql("insert into products (id, name, category, price) values ($1, 'Crash Lamp', 'test', 1)", id);
 
-        // Written, "crashed" before the confirm, so the reconnected stream delivered it again.
+        // Written, "crashed" before the confirm, so it was delivered again (since M8 as an in-place retry).
         await Eventually(() => Task.FromResult(sink.Deliveries >= 2));
         Assert.NotNull(await Document(id));
         // ...and after the second, successful delivery the slot moved past it.
@@ -317,6 +317,36 @@ public sealed class CdcWorkerTests : IAsyncLifetime
     }
 
     // Bytes of WAL between the server's current position and what the slot has confirmed.
+    // --- M8 ---
+
+    // A deploy stops the app mid-transaction: the transaction is finished and confirmed, and the
+    // confirm reaches the slot before the session closes, so the next start doesn't replay it.
+    [Fact]
+    public async Task Stopping_mid_transaction_finishes_and_confirms_it()
+    {
+        var id = Guid.CreateVersion7();
+        _created.Add(id);
+        var sink = new PausesAt(new ElasticsearchSearchIndex(_http, _prefix), id);
+        var worker = await Start(sink: sink);
+        await UntilStreaming();
+
+        await Sql("insert into products (id, name, category, price) values ($1, 'Deploy Lamp', 'test', 1)", id);
+        var commit = await sink.Entered.Task.WaitAsync(Timeout);
+        var stopping = worker.StopAsync(CancellationToken.None);
+        sink.Release.SetResult();
+        await stopping.WaitAsync(Timeout);
+
+        Assert.NotNull(await Document(id));
+        Assert.True(await ConfirmedLsn() >= commit);
+    }
+
+    private async Task<Lsn> ConfirmedLsn()
+    {
+        await using var cmd = _dataSource.CreateCommand("select confirmed_flush_lsn::text from pg_replication_slots where slot_name = $1");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = _slot });
+        return Lsn.Parse((string)(await cmd.ExecuteScalarAsync())!);
+    }
+
     // Other tests write to products concurrently, so "caught up" is checked against our own commit.
     private async Task<long> SlotLag()
     {
@@ -358,9 +388,9 @@ public sealed class CdcWorkerTests : IAsyncLifetime
     {
         public int Deliveries { get; private set; }
 
-        public async Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, CancellationToken ct)
+        public async Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, Lsn version, CancellationToken ct)
         {
-            await inner.ApplyAsync(changes, ct);
+            await inner.ApplyAsync(changes, version, ct);
             if (Touches(changes, id) && ++Deliveries == 1)
                 throw new HttpRequestException("process died after the ES write");
         }
@@ -371,11 +401,28 @@ public sealed class CdcWorkerTests : IAsyncLifetime
     {
         public int Attempts { get; private set; }
 
-        public async Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, CancellationToken ct)
+        public async Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, Lsn version, CancellationToken ct)
         {
             if (Touches(changes, id) && ++Attempts <= failures)
                 throw new HttpRequestException("connection refused");
-            await inner.ApplyAsync(changes, ct);
+            await inner.ApplyAsync(changes, version, ct);
+        }
+    }
+
+    // Holds the write of the marked row until released; reports the version it was written at.
+    private sealed class PausesAt(ISearchIndex inner, Guid id) : ISearchIndex
+    {
+        public TaskCompletionSource<Lsn> Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, Lsn version, CancellationToken ct)
+        {
+            if (Touches(changes, id))
+            {
+                Entered.TrySetResult(version);
+                await Release.Task;
+            }
+            await inner.ApplyAsync(changes, version, ct);
         }
     }
 

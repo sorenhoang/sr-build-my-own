@@ -38,6 +38,13 @@ exactly-where-did-I-stop checkpointing, and the snapshot-vs-stream consistency p
 - `INSERT`/`UPDATE` → index the full row. `DELETE` → delete the document. `TRUNCATE` → delete-by-query on the index.
 - Delivery: **at-least-once**; writes must be idempotent so replays are harmless.
 - Restart: resumes from the slot's `confirmed_flush_lsn` without losing or permanently duplicating changes.
+- Ordering (M8): every write carries its commit LSN as the document version (`version_type=external_gte`),
+  so an older write never overwrites a newer one. Snapshot rows use the slot's consistent point.
+- Failures (M8): a write Elasticsearch may accept later (429, 5xx, unreachable) is retried with backoff,
+  forever. A change it rejects as malformed (other 4xx) goes to the `{prefix}dead-letter` index with
+  the error and the row, and the pipeline moves on.
+- Lag (M8): `GET /cdc/status` (see [api-spec.md](api-spec.md)). Stopping the app finishes and confirms
+  the transaction in hand instead of abandoning it.
 
 ## Milestones (simple → advanced)
 
@@ -123,3 +130,29 @@ short is never redone (found by a test that stops the worker mid-load).
 Side finding: ending a replication session can lose its last status update (Npgsql stops streaming
 with a cancel request on another connection, which can overtake the update still in the socket).
 The transaction is then delivered again next session: exactly the case at-least-once exists for.
+
+**M8 — the operational half.**
+- *Backpressure is the pull loop.* The next transaction is read only after the current one is
+  confirmed. Until then nobody reads the socket, TCP flow control stops the walsender, and the
+  backlog waits in Postgres's WAL (where `lagBytes` shows it), not in the consumer's memory.
+- *Ordering via versions.* LSNs only grow, which makes the commit LSN a ready-made document version:
+  `external_gte` lets Elasticsearch drop any write older than what it holds (a 409, which the sink
+  counts as success). `gte`, not `external`, because one transaction can write a row twice under the
+  same LSN, and a replay repeats it. Gaps: the update API (partial rows, M7) has no external
+  versioning, and a delete's tombstone (which blocks a late older write) lives only 60s
+  (`index.gc_deletes`).
+- *Transient vs permanent.* Retrying forever is right for an outage and wrong for a malformed
+  change: that one fails on every retry and blocks every transaction behind it (head-of-line
+  blocking). The `_bulk` item status tells them apart; a permanent failure becomes a dead letter,
+  keyed by LSN + document so a replay doesn't duplicate it.
+- *Lag has two meanings.* `confirmed_flush_lsn` behind the WAL head is work not yet in Elasticsearch;
+  `restart_lsn` behind it is WAL the server keeps on disk for the slot. With a publication on some
+  tables only, writes elsewhere grow the first while there is nothing to do: pgoutput skips those
+  transactions entirely, so nothing gets confirmed until the next published change.
+- *Graceful stop.* Stopping should finish the transaction in hand, not cancel it. The trap in .NET:
+  Npgsql aborts the replication session the moment the read's cancellation token fires, even while
+  the consumer is busy elsewhere, so the confirm after the write goes nowhere and the next start
+  replays it (a test caught it). The read token is now cancelled only between transactions. The
+  M7 side finding (last confirm overtaken by the cancel request) is guarded too: the session waits
+  for the slot to show its last confirm before letting go. That race no longer reproduced in ~90
+  tries, so this guard is defensive, not proven by a failing test.

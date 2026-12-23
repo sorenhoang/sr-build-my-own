@@ -7,20 +7,23 @@ namespace EsCdc.Application.Cdc;
 // small documents. Rows are streamed, so the whole table is never held in memory.
 //
 // Consistency with the live stream is the reader's job (M6: it reads under the snapshot the
-// replication slot exported), so this class only batches.
+// replication slot exported), so this class only batches. `version` is that snapshot's LSN (the
+// slot's consistent point): every streamed change comes after it, so it always wins (M8).
 public sealed class RunSnapshot
 {
     public const int DefaultBatchSize = 500;
 
     private readonly ISnapshotReader _reader;
     private readonly ISearchIndex _index;
+    private readonly Lsn _version;
     private readonly int _batchSize;
 
-    public RunSnapshot(ISnapshotReader reader, ISearchIndex index, int batchSize = DefaultBatchSize)
+    public RunSnapshot(ISnapshotReader reader, ISearchIndex index, Lsn version, int batchSize = DefaultBatchSize)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
         _reader = reader;
         _index = index;
+        _version = version;
         _batchSize = batchSize;
     }
 
@@ -50,7 +53,7 @@ public sealed class RunSnapshot
 
     private async Task<int> FlushAsync(List<ChangeEvent> batch, CancellationToken ct)
     {
-        await _index.ApplyAsync(batch, ct);
+        await _index.ApplyAsync(batch, _version, ct);
         return batch.Count;
     }
 }

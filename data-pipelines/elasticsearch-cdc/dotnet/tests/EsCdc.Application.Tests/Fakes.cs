@@ -59,15 +59,20 @@ internal sealed class CallLog : List<string>;
 internal sealed class RecordingSearchIndex(CallLog log) : ISearchIndex
 {
     public List<IReadOnlyList<ChangeEvent>> Batches { get; } = [];
+    public List<Lsn> Versions { get; } = [];
     public Func<IReadOnlyList<ChangeEvent>, bool> FailWhen { get; init; } = _ => false;
+    public Action? OnApply { get; init; }
 
-    public Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, CancellationToken ct)
+    public Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, Lsn version, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        OnApply?.Invoke();
         if (FailWhen(changes))
         {
             throw new HttpRequestException("Elasticsearch is down");
         }
         Batches.Add(changes);
+        Versions.Add(version);
         log.Add($"apply:{changes.Count}");
         return Task.CompletedTask;
     }
@@ -75,8 +80,11 @@ internal sealed class RecordingSearchIndex(CallLog log) : ISearchIndex
 
 internal sealed class FakeChangeStream(CallLog log, params Transaction[] transactions) : IChangeStream
 {
+    private CancellationToken _session;
+
     public async IAsyncEnumerable<Transaction> ReadAsync([EnumeratorCancellation] CancellationToken ct)
     {
+        _session = ct;
         foreach (var tx in transactions)
         {
             await Task.Yield();
@@ -86,6 +94,10 @@ internal sealed class FakeChangeStream(CallLog log, params Transaction[] transac
 
     public Task ConfirmAsync(Lsn lsn, CancellationToken ct)
     {
+        // Like Npgsql: cancelling the read token aborts the replication session at once, and a
+        // confirm can't be sent over an aborted session.
+        _session.ThrowIfCancellationRequested();
+        ct.ThrowIfCancellationRequested();
         log.Add($"confirm:{lsn}");
         return Task.CompletedTask;
     }

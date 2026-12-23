@@ -1,3 +1,4 @@
+using EsCdc.Domain.Changes;
 using System.Text.Json;
 using EsCdc.Application.Cdc;
 using EsCdc.Infrastructure.Elasticsearch;
@@ -31,7 +32,7 @@ public sealed class SnapshotToElasticsearchTests : IAsyncLifetime
     {
         // Small batches so the run spans several _bulk requests.
         var snapshot = new RunSnapshot(
-            new PostgresSnapshotReader(_dataSource), new ElasticsearchSearchIndex(_http, _prefix), batchSize: 7);
+            new PostgresSnapshotReader(_dataSource), new ElasticsearchSearchIndex(_http, _prefix), new Lsn(1), batchSize: 7);
 
         var indexed = await snapshot.RunAsync(Ct);
         (await _http.PostAsync($"{IndexName}/_refresh", null)).EnsureSuccessStatusCode();

@@ -34,7 +34,7 @@ public sealed class ElasticsearchProductSearchTests : IAsyncLifetime
             Insert(_mouse, "Gaming Mouse", "Optical sensor for laptops", 69.00m, ["mouse"]),
             // Shares the gram "kto" with "skto" but not "skt": must not match an infix search.
             Insert(_mug, "Oktoberfest Mug", null, 9.00m, []),
-        ], Ct);
+        ], new Lsn(1), Ct);
         // Search (unlike GET _doc) only sees refreshed documents; don't wait for the 1s refresh.
         (await _http.PostAsync($"{IndexName}/_refresh", null)).EnsureSuccessStatusCode();
     }

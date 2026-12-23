@@ -22,8 +22,12 @@ public interface IChangeStream
 }
 
 // Write side of Elasticsearch: apply a batch of changes (one _bulk request).
-// Must throw if any change failed — the caller decides whether to confirm based on success.
+// Must throw if any change failed and may succeed on a retry — the caller decides whether to
+// confirm based on success. A change that can never be applied (M8: rejected as malformed) is
+// set aside instead of thrown, or it would block every transaction behind it forever.
+// `version` (M8) is the LSN the changes were committed at: a write older than what the index
+// already holds for that document is skipped, so a replay can't move a document back in time.
 public interface ISearchIndex
 {
-    Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, CancellationToken ct);
+    Task ApplyAsync(IReadOnlyList<ChangeEvent> changes, Lsn version, CancellationToken ct);
 }

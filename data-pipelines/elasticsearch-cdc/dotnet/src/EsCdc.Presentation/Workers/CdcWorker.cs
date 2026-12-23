@@ -35,8 +35,12 @@ public sealed class CdcWorker(
         await WithRetryAsync("Initial load", InitialLoadAsync, stoppingToken);
 
         logger.LogInformation("Streaming changes from slot {Slot}", stream.SlotName);
-        // A failed transaction isn't confirmed, so the retry starts again from it.
-        await WithRetryAsync("Change stream", ct => new StreamChanges(stream, sink).RunAsync(ct), stoppingToken);
+        // StreamChanges retries a failed Elasticsearch write in place; this outer retry covers the
+        // replication session itself (Postgres restarted, network). Either way a transaction
+        // that isn't confirmed is sent again.
+        var changes = new StreamChanges(stream, sink, onRetry: (lsn, e, delay) =>
+            logger.LogWarning(e, "Applying transaction {Lsn} failed, retrying in {Delay}", lsn, delay));
+        await WithRetryAsync("Change stream", changes.RunAsync, stoppingToken);
     }
 
     // The slot alone can't say whether the load finished: it exists from the moment the load
@@ -56,7 +60,7 @@ public sealed class CdcWorker(
 
         await stream.CreateSlotAsync(async (snapshot, consistentPoint, ct) =>
         {
-            var rows = await new RunSnapshot(snapshotAt(snapshot), sink).RunAsync(ct);
+            var rows = await new RunSnapshot(snapshotAt(snapshot), sink, consistentPoint).RunAsync(ct);
             await index.MarkSnapshotAsync(stream.SlotName, consistentPoint, ct);
             logger.LogInformation("Snapshot {Snapshot} indexed {Rows} rows into {Index}, streaming from {Lsn}",
                 snapshot, rows, index.Name, consistentPoint);

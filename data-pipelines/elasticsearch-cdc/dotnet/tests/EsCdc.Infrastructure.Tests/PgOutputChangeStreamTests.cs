@@ -67,15 +67,6 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
     private async Task<Lsn> ConfirmedLsn() =>
         Lsn.Parse((await Scalar<string>("select confirmed_flush_lsn::text from pg_replication_slots where slot_name = $1", _slot))!);
 
-    // Npgsql ends a session with a cancel request on a separate connection, which can overtake the
-    // last status update still in the replication socket: that confirm is then lost, and the
-    // transaction is delivered again next session (harmless, at-least-once). Tests that rely on
-    // the last confirm wait for the server to apply it while the session is still open.
-    private async Task WaitConfirmed(Lsn lsn)
-    {
-        for (var i = 0; i < 50 && await ConfirmedLsn() < lsn; i++) await Task.Delay(100);
-    }
-
     // Reads until `count` transactions touching `id` arrived, confirming each one like StreamChanges does.
     private async Task<List<Transaction>> ReadUntil(PgOutputChangeStream stream, Guid id, int count = 1, bool confirm = true)
     {
@@ -88,9 +79,7 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
             if (confirm) await stream.ConfirmAsync(transaction.CommitLsn, cts.Token);
             if (!Touches(transaction, id)) continue;
             found.Add(transaction);
-            if (found.Count < count) continue;
-            if (confirm) await WaitConfirmed(transaction.CommitLsn);
-            break;
+            if (found.Count >= count) break;
         }
         return found;
     }
@@ -168,14 +157,40 @@ public sealed class PgOutputChangeStreamTests : IAsyncLifetime
         Assert.Equal(2, transaction.Changes.Count);
     }
 
+    // M8: Npgsql ends a session with a cancel request on a separate connection, which can
+    // overtake the last status update still in the replication socket; the server then drops
+    // that confirm. The stream waits for the server to apply it before letting the session go,
+    // so the slot is already there when the read loop is left (this was flaky before M8).
     [Fact]
-    public async Task Confirm_moves_the_slot_on_the_server()
+    public async Task Confirm_moves_the_slot_on_the_server_before_the_session_ends()
     {
         var id = await Insert();
 
         var transaction = (await ReadUntil(Stream(), id)).Single();
 
         Assert.True(await ConfirmedLsn() >= transaction.CommitLsn);
+    }
+
+    // M8: the slot's lag is what a CDC pipeline is monitored by. lagBytes = WAL written since the
+    // last confirm (work not yet in Elasticsearch); retainedWalBytes = WAL the server must keep
+    // for the slot (the disk it costs).
+    [Fact]
+    public async Task Status_reports_how_far_the_slot_is_behind()
+    {
+        var id = await Insert();
+
+        var before = await Stream().StatusAsync(CancellationToken.None);
+        var transaction = (await ReadUntil(Stream(), id)).Single();
+        var after = await Stream().StatusAsync(CancellationToken.None);
+
+        Assert.NotNull(before);
+        Assert.True(before.LagBytes > 0);
+        Assert.True(before.ConfirmedLsn < transaction.CommitLsn);
+        Assert.True(before.WalLsn >= transaction.CommitLsn);
+        Assert.True(before.RetainedWalBytes >= before.LagBytes);
+        Assert.NotNull(after);
+        Assert.True(after.ConfirmedLsn >= transaction.CommitLsn);
+        Assert.Null(await Stream($"cdc_test_{Guid.NewGuid():N}").StatusAsync(CancellationToken.None));
     }
 
     [Fact]

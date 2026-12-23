@@ -16,10 +16,13 @@ public class RunSnapshotTests
         var index = new RecordingSearchIndex(new CallLog());
         var reader = new FakeSnapshotReader([.. Enumerable.Range(1, 5).Select(Row)]);
 
-        var total = await new RunSnapshot(reader, index, batchSize: 2).RunAsync(Ct);
+        var total = await new RunSnapshot(reader, index, Lsn.Parse("0/AB"), batchSize: 2).RunAsync(Ct);
 
         Assert.Equal(5, total);
         Assert.Equal([2, 2, 1], index.Batches.Select(b => b.Count));
+        // M8: every snapshot row carries the slot's consistent point as its version, so a later
+        // streamed change (higher LSN) always wins over it in Elasticsearch.
+        Assert.All(index.Versions, v => Assert.Equal(Lsn.Parse("0/AB"), v));
     }
 
     [Fact]
@@ -27,7 +30,7 @@ public class RunSnapshotTests
     {
         var index = new RecordingSearchIndex(new CallLog());
 
-        var total = await new RunSnapshot(new FakeSnapshotReader(), index).RunAsync(Ct);
+        var total = await new RunSnapshot(new FakeSnapshotReader(), index, Lsn.Zero).RunAsync(Ct);
 
         Assert.Equal(0, total);
         Assert.Empty(index.Batches);
@@ -37,6 +40,6 @@ public class RunSnapshotTests
     public void Batch_size_must_be_positive()
     {
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => new RunSnapshot(new FakeSnapshotReader(), new RecordingSearchIndex(new CallLog()), batchSize: 0));
+            () => new RunSnapshot(new FakeSnapshotReader(), new RecordingSearchIndex(new CallLog()), Lsn.Zero, batchSize: 0));
     }
 }

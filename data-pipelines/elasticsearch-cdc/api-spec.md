@@ -115,3 +115,31 @@ default encoder). The UI HTML-escapes everything else, so don't pre-escape.
 
 How you build the mapping and the query is up to each implementation. Write down your choices
 (gram sizes, boosts, fuzziness) and why in the feature README's Learnings section.
+
+### `GET /cdc/status`
+How far the CDC pipeline is behind (M8). Read from Postgres (`pg_replication_slots`) and
+Elasticsearch, never from the worker's memory, so it's right even when the worker is stuck.
+
+```json
+{
+  "slot": "cdc_dotnet",
+  "active": true,
+  "confirmedLsn": "0/2956690",
+  "walLsn": "0/29566C8",
+  "lagBytes": 56,
+  "retainedWalBytes": 10240,
+  "deadLetters": 0
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `slot` | the replication slot (`CDC_SLOT`) |
+| `active` | a session is streaming from the slot right now |
+| `confirmedLsn` | last position confirmed after its changes reached Elasticsearch |
+| `walLsn` | the server's current WAL position |
+| `lagBytes` | `walLsn - confirmedLsn`: WAL written since the last confirm. Writes to tables outside the publication also count, so it can stay above 0 while idle |
+| `retainedWalBytes` | WAL the server keeps on disk for this slot (from its `restart_lsn`) |
+| `deadLetters` | changes Elasticsearch rejected as malformed, kept in the `{prefix}dead-letter` index |
+
+`503 {"error": ...}` while the slot doesn't exist yet (before the first start).
