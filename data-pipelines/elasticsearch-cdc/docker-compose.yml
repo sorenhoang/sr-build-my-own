@@ -1,7 +1,7 @@
 # Shared infra for every language implementation of elasticsearch-cdc.
 services:
   postgres:
-    image: postgres:17
+    image: postgres:18
     environment:
       POSTGRES_USER: cdc
       POSTGRES_PASSWORD: cdc
@@ -15,6 +15,9 @@ services:
       -c max_wal_senders=10
     ports:
       - "5432:5432"
+    volumes:
+      - ./db/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/02-seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0

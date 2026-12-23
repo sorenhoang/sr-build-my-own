@@ -21,6 +21,8 @@ build-my-own/
         ├── README.md            # what it is, shared spec, architecture, milestones, learnings
         ├── docs/                # design notes, diagrams
         ├── docker-compose.yml   # shared infra for ALL languages of this feature
+        ├── api-spec.md          # (if the feature has an API) the contract every backend follows
+        ├── web/                 # (optional) shared test UI, talks only to the api-spec
         ├── dotnet/
         ├── go/
         └── python/
@@ -28,6 +30,9 @@ build-my-own/
 
 ## Rules
 
+- **English only** for everything in the repo: code, identifiers, comments, READMEs, docs,
+  commit messages, test names, log/error messages, seed data. (Chat replies still follow the
+  language the user writes in; anything written into the project is English.)
 - Category and feature folders are **kebab-case**.
 - **Every feature has a README.md** with: goal (what + why build it), architecture, components,
   shared spec, milestones (simple → advanced), and a Learnings section. Every language folder
@@ -49,6 +54,10 @@ build-my-own/
   - .NET **10** (LTS) — root `global.json` (`rollForward: latestFeature`); projects target `net10.0`.
   - Go **1.27** — every `go.mod` declares `go 1.27`.
   - Python **3.14** — root `.python-version`; every `pyproject.toml` has `requires-python = ">=3.14"`.
+- **Fixed ports.** A feature with an API defines it once in `api-spec.md`, and every language's
+  backend implements it on the **same fixed port**, so the shared `web/` UI works with any of them
+  unchanged. Backend API port is **8080** (CORS `*`); the test UI is served on **3000**. Never
+  use a framework's default port (5000, 8000...) instead.
 - **Default database is PostgreSQL.** Any feature that needs a database but isn't *about* a
   specific one uses Postgres (in the feature's docker-compose), for consistency across features.
   Use something else only when that database is the point (e.g. a MySQL binlog CDC feature,

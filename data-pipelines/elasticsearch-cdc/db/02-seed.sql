@@ -1,0 +1,22 @@
+-- Ids, created_at and updated_at come from the column defaults.
+insert into products (name, description, category, price, tags) values
+('Laptop Dell XPS 13', 'Ultrabook 13 inch, Intel Core Ultra', 'computers', 1299.00, '{laptop,ultrabook}'),
+('Laptop Stand Aluminum', 'Adjustable stand for laptops', 'accessories', 39.90, '{laptop,ergonomics}'),
+('MacBook Pro 14', 'Apple M5 Pro, 32GB RAM', 'computers', 2199.00, '{laptop,apple-silicon}'),
+('Desktop Gaming PC', 'RTX 5070, Ryzen 7', 'computers', 1599.00, '{desktop,gaming}'),
+('Mechanical Keyboard', 'Hot-swap switches, RGB backlight', 'peripherals', 129.00, '{keyboard,rgb}'),
+('Wireless Keyboard and Mouse Combo', 'Quiet keys, 2.4GHz', 'peripherals', 49.00, '{keyboard,mouse,wireless}'),
+('Gaming Mouse', '26K DPI optical sensor', 'peripherals', 69.00, '{mouse,gaming}'),
+('Mouse Pad XL', 'Extended desk mat 90x40', 'accessories', 19.00, '{mouse,desk}'),
+('USB-C Hub 7-in-1', 'HDMI, SD card, 100W PD', 'accessories', 45.00, '{usb-c,hub}'),
+('USB-C Cable 2m', 'Braided, 240W', 'accessories', 15.00, '{usb-c,cable}'),
+('Monitor 27 inch 4K', 'IPS, 144Hz, USB-C', 'monitors', 449.00, '{monitor,4k,usb-c}'),
+('Monitor Arm Dual', 'Gas spring, VESA mount', 'monitors', 89.00, '{monitor,ergonomics}'),
+('Noise Cancelling Headphones', 'Over-ear, 30h battery', 'audio', 299.00, '{headphones,wireless}'),
+('Bluetooth Speaker', 'Waterproof IP67 portable speaker', 'audio', 79.00, '{speaker,wireless}'),
+('Webcam Full HD', '1080p 60fps with microphone', 'peripherals', 59.00, '{webcam}'),
+('External SSD 1TB', 'NVMe USB 3.2, 1050MB/s', 'storage', 109.00, '{ssd,usb-c}'),
+('Smartphone Stand', 'Foldable desktop holder', 'accessories', 12.00, '{}'),
+('Smartwatch Sport', 'GPS, heart rate monitor', 'wearables', 199.00, '{watch,fitness}'),
+('Tablet 11 inch', 'Android tablet with stylus', 'mobile', 349.00, '{tablet,android}'),
+('Desk Lamp LED', 'Dimmable, USB charging port', 'lighting', 35.00, '{desk}');

@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/EsCdc.Application/EsCdc.Application.csproj" />
+    <Project Path="src/EsCdc.Domain/EsCdc.Domain.csproj" />
+    <Project Path="src/EsCdc.Infrastructure/EsCdc.Infrastructure.csproj" />
+    <Project Path="src/EsCdc.Presentation/EsCdc.Presentation.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EsCdc.Application.Tests/EsCdc.Application.Tests.csproj" />
+    <Project Path="tests/EsCdc.Architecture.Tests/EsCdc.Architecture.Tests.csproj" />
+    <Project Path="tests/EsCdc.Domain.Tests/EsCdc.Domain.Tests.csproj" />
+    <Project Path="tests/EsCdc.Infrastructure.Tests/EsCdc.Infrastructure.Tests.csproj" />
+    <Project Path="tests/EsCdc.Presentation.Tests/EsCdc.Presentation.Tests.csproj" />
+  </Folder>
+</Solution>
